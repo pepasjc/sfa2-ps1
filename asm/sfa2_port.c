@@ -3,12 +3,11 @@
  * Features:
  *  - Native Main Menu (MODE SELECT) integration for ACHIEVEMENTS & EX OPTIONS
  *  - Native SFA2 OPTION MODE aesthetic (clean black screen, native 16x16/8x16/8x8 Capcom fonts & SFX)
- *  - Verified fighter HP / Super Meter / Char ID structs + active-combat transition guard
+ *  - Native zero-overhead 2-line centered battle popup (XvSF/MvC style via MENU_TEXT_FN, no black box)
+ *  - RetroAchievements-modeled SFA2 (32 achs, 375P) & SFA2 Gold (36 achs, 430P) sets
  *  - ARCADE FRAMES: ON / OFF live toggle (restored full mirror PACs vs stock truncated PACs)
  *  - BALANCE: GOLD / SFA2 live toggle in SFA2 Gold (Alpha Counter 1.0 bar, Custom Combo 1.0 bar, +3 block gain)
- *  - HIDDEN CHARS: ON / OFF native unlock + Character Select integration
- *      - SFA2: Shin Akuma (0x14) & Classic Chun-Li (0x12) unlocked + instant START hold (1 frame)
- *      - SFA2 Gold: Cammy (0x1E) playable in VS, Arcade & Survival + 1x START Shin Akuma & EX Sakura
+ *  - HIDDEN CHARS: ON / OFF native unlock + clean Character Select integration (zero overlays!)
  */
 #include "ex_ach.h"
 
@@ -39,15 +38,9 @@ typedef struct {
 #define ORIG_DRAWSYNC   0x8015886Cu
 #define SFX_FN          0x80120554u
 #define PAD1_ADDR       0x801A6872u  /* raw InitPAD buffer (~pad1) */
-/* Fighter structs: P1 base 0x801975B8, P2 base 0x801979B4 (stride 0x3FC)
- *  +0x5C = HP (int16_t, 0..144), +0xA7 = Char ID (uint8_t), +0xC6 = Super Meter (int16_t, 0..144) */
-#define P1_HP_ADDR      0x80197614u
-#define P2_HP_ADDR      0x80197A10u
-#define P1_SUP_ADDR     0x8019767Eu
-#define P2_SUP_ADDR     0x80197A7Au
-#define P1_CHR_ADDR     0x8019765Fu
-#define P2_CHR_ADDR     0x80197A5Bu
-#define HUMAN_MASK_ADDR 0x8018F6CFu  /* 0=Attract/Demo, 1=P1, 2=P2, 3=P1+P2 */
+#define G_BASE          0x8018F6B8u  /* Game state struct */
+#define P1_BASE         0x801975B8u  /* Fighter struct P1 (stride 0x3FC) */
+#define P2_BASE         0x801979B4u  /* Fighter struct P2 */
 #define CAMMY_FLAG_ADDR 0x8016D77Fu  /* Native Gold Cammy unlock flag */
 
 /* MODE SELECT overlay (0x801B2000..0x801DC600) */
@@ -80,15 +73,9 @@ const char port_card_file[]  = "bu00:BASLUS-00584ACH";
 #define ORIG_DRAWSYNC   0x80157E78u
 #define SFX_FN          0x80120560u
 #define PAD1_ADDR       0x801A8B7Eu  /* raw InitPAD buffer (~pad1) */
-/* Fighter structs: P1 base 0x80198194, P2 base 0x80198528 (stride 0x394)
- *  +0x5C = HP (int16_t, 0..144), +0xA7 = Char ID (uint8_t), +0xC6 = Super Meter (int16_t, 0..144) */
-#define P1_HP_ADDR      0x801981F0u
-#define P2_HP_ADDR      0x80198584u
-#define P1_SUP_ADDR     0x8019825Au
-#define P2_SUP_ADDR     0x801985EEu
-#define P1_CHR_ADDR     0x8019823Bu
-#define P2_CHR_ADDR     0x801985CFu
-#define HUMAN_MASK_ADDR 0x801902F3u  /* 0=Attract/Demo, 1=P1, 2=P2, 3=P1+P2 */
+#define G_BASE          0x801902DCu  /* Game state struct */
+#define P1_BASE         0x80198194u  /* Fighter struct P1 (stride 0x394) */
+#define P2_BASE         0x80198528u  /* Fighter struct P2 */
 #define SHIN_AKUMA_ADDR 0x8016E862u  /* Native SFA2 Shin Akuma unlock flag */
 
 /* MODE SELECT overlay (0x800DF000..0x800F9000) */
@@ -118,35 +105,144 @@ const char port_game_title[] = "SFA2 RESTORED";
 const char port_card_file[]  = "bu00:BASLUS-00258ACH";
 #endif
 
+/* Shared verified game-state & fighter-struct offsets (identical in SFA2 & SFA2 Gold!) */
+#define HUMAN_MASK_ADDR  (G_BASE + 0x17u)   /* 0=Attract/Demo, 1=P1, 2=P2, 3=P1+P2 */
+#define IS_VERSUS_ADDR   (G_BASE + 0x2Fu)   /* 1=Versus Mode */
+#define IS_TRAIN_ADDR    (G_BASE + 0x30u)   /* 1=Training Mode (SFA2) */
+#define IS_SURV_ADDR     (G_BASE + 0x35u)   /* 1=Survival Mode (Gold) */
+#define IS_AKUMA_ADDR    (G_BASE + 0x36u)   /* 1=Akuma Mode (Gold) */
+#define ROUNDS_WIN_ADDR  (G_BASE + 0x48u)   /* u8: rounds required to win match (default 2) */
+#define ARC_STAGE_ADDR   (G_BASE + 0x54u)   /* u16: Arcade stage (0..7) / Gold Survival wins */
+#define FINAL_STAGE_ADDR (G_BASE + 0xA4u)   /* u16: Final Arcade stage index (7 = 8th fight) */
+
+#define P1_HP_ADDR       (P1_BASE + 0x5Cu)  /* s16: HP (0..144, dips negative on overkill) */
+#define P2_HP_ADDR       (P2_BASE + 0x5Cu)  /* s16: HP */
+#define P2_COMBO_ADDR    (P2_BASE + 0x6Au)  /* u8: P1's active combo hit counter */
+#define P1_CHR_ADDR      (P1_BASE + 0xA7u)  /* u8: P1 Char ID */
+#define P2_CHR_ADDR      (P2_BASE + 0xA7u)  /* u8: P2 Char ID */
+#define P1_FIN_BANNER    (P1_BASE + 0xBCu)  /* u8: 0=Normal, 8=Custom Finish, other nz=Super Finish */
+#define P1_BONUS_EVT     (P1_BASE + 0xBDu)  /* u8: 4=Alpha Counter banner trigger */
+#define P1_SUP_ADDR      (P1_BASE + 0xC6u)  /* s16: Super Meter (0..144) */
+#define P2_SUP_ADDR      (P2_BASE + 0xC6u)  /* s16: Super Meter */
+#define P1_WINS_ADDR     (P1_BASE + 0xCEu)  /* u8: P1 round wins in current match */
+#define P2_WINS_ADDR     (P2_BASE + 0xCEu)  /* u8: P2 round wins in current match */
+#define P1_CC_STATE      (P1_BASE + 0x255u) /* u8: 6=Custom Combo active */
+#define P1_AC_STATE      (P1_BASE + 0x256u) /* u8: 1=Alpha Counter active */
+
+/* RetroAchievements-modeled SFA2 (32 achs, 375P) & SFA2 Gold (36 achs, 430P) set.
+ * Descriptions beginning with '*' expand in the UI to "CLEAR ARCADE AS <NAME>" to keep
+ * .rodata lean inside Gold's untouched low-RAM window.
+ */
+#ifdef GOLD
+#define CHAR_ACH_BASE 16u
+#else
+#define CHAR_ACH_BASE 14u
+#endif
+
 const ach_def_t port_achs[] = {
-    { "FIRST BLOOD",    "LAND A HIT",                 5  },
-    { "SUPER CHARGED",  "REACH LV3 SUPER",            10 },
-    { "ALPHA WARRIOR",  "DEAL 50+ DMG",               5  },
-    { "KNOCKOUT!",      "KO OPPONENT",                10 },
-    { "PERFECT ROUND",  "FULL HP WIN",                15 },
-    { "COMEBACK KID",   "LOW HP WIN",                 15 },
-    { "RED CYCLONE",    "WIN AS ZANGIEF",             10 },
-    { "ASSASSIN FIST",  "WIN AS GEN",                 10 },
-    { "RISING STAR",    "WIN AS SAKURA",              10 },
-    { "HADOUKEN!",      "WIN AS RYU",                 10 },
-    { "SHORYUKEN!",     "WIN AS KEN",                 10 },
-    { "SPINNING BIRD",  "WIN AS CHUN-LI",             10 },
-    { "RAGING DEMON",   "WIN AS AKUMA",               10 },
-    { "TIGER EMPEROR",  "WIN AS SAGAT",               10 },
-    { "PSYCHO POWER",   "WIN AS M. BISON",            10 },
-    { "YOGA MASTER",    "WIN AS DHALSIM",             10 },
-    { "TRIPLE THREAT",  "WIN 3 ROUNDS",               15 },
-    { "ALPHA CHAMP",    "WIN 10 ROUNDS",              25 },
+    /* 0..13: Core SFA2 gameplay, mastery & boss challenges */
+    { "FIRST BLOOD",        "LAND A HIT IN BATTLE",     5  },
+    { "SUPER CHARGED",      "REACH LV3 SUPER METER",    5  },
+    { "ALPHA COUNTER!",     "PERFORM AN ALPHA COUNTER", 5  },
+    { "CUSTOM COMBO!",      "ACTIVATE A CUSTOM COMBO",  5  },
+    { "5-HIT COMBO",        "LAND A 5-HIT COMBO",       5  },
+    { "10-HIT MASTER",      "LAND A 10-HIT COMBO",      10 },
+    { "15-HIT CUSTOM",      "LAND A 15-HIT COMBO",      25 },
+    { "SHINKUU FINISH!",    "WIN WITH SUPER COMBO",     10 },
+    { "CUSTOM FINISH!",     "WIN WITH CUSTOM COMBO",    10 },
+    { "PERFECT VICTORY",    "WIN ROUND AT FULL HP",     10 },
+    { "CLUTCH COMEBACK",    "WIN ROUND UNDER 20 HP",    15 },
+    { "RIVAL VANQUISHED",   "WIN STAGE 7 IN ARCADE",    15 },
+    { "DEMON SLAYER",       "DEFEAT SHIN AKUMA",        25 },
+    { "ALPHA CHAMPION",     "NO-CONTINUE ARCADE CLEAR", 50 },
+#ifdef GOLD
+    /* 14..15: Gold Survival Mode streaks */
+    { "SURVIVOR V",         "WIN 5 IN SURVIVAL MODE",   10 },
+    { "SURVIVAL LEGEND",    "WIN 10 IN SURVIVAL MODE",  25 },
+#endif
+    /* Character Arcade Clears (18 base cast + Cammy & Evil Ryu in Gold) */
+    { "WANDERING WARRIOR",  "*RYU",                     10 },
+    { "FLAMING DRAGON",     "*KEN",                     10 },
+    { "STRONGEST WOMAN",    "*CHUN-LI",                 10 },
+    { "RISING SCHOOLGIRL",  "*SAKURA",                  10 },
+    { "RED CYCLONE",        "*ZANGIEF",                 10 },
+    { "ASSASSIN FIST",      "*GEN",                     10 },
+    { "YOGA MASTER",        "*DHALSIM",                 10 },
+    { "TIGER EMPEROR",      "*SAGAT",                   10 },
+    { "PSYCHO POWER",       "*M. BISON",                10 },
+    { "MASTER OF THE FIST", "*AKUMA",                   10 },
+    { "SAIKYO LEGEND",      "*DAN",                     10 },
+    { "SOUL POWER",         "*ROSE",                    10 },
+    { "UTOPIA COMMANDER",   "*ROLENTO",                 10 },
+    { "BUSHINRYU NINJA",    "*GUY",                     10 },
+    { "MAD GEAR SAMURAI",   "*SODOM",                   10 },
+    { "JAGUAR GOD",         "*ADON",                    10 },
+    { "SHADALOO BULL",      "*BIRDIE",                  10 },
+    { "SONIC SOLDIER",      "*CHARLIE",                 10 },
+#ifdef GOLD
+    { "KILLER BEE",         "*CAMMY",                   10 },
+    { "SATSUI NO HADO",     "*EVIL RYU",                10 },
+#endif
 };
 const uint8_t port_ach_count = (uint8_t)(sizeof(port_achs) / sizeof(port_achs[0]));
+
+/* O(1) Char ID (0x00..0x1E) -> offset from CHAR_ACH_BASE */
+static const uint8_t k_char_to_ach[31] = {
+    0u,  /* 0x00 Ryu */
+    1u,  /* 0x01 Ken */
+    9u,  /* 0x02 Akuma */
+    17u, /* 0x03 Charlie */
+    2u,  /* 0x04 Chun-Li */
+    15u, /* 0x05 Adon */
+    14u, /* 0x06 Sodom */
+    13u, /* 0x07 Guy */
+    16u, /* 0x08 Birdie */
+    11u, /* 0x09 Rose */
+    8u,  /* 0x0A M. Bison */
+    7u,  /* 0x0B Sagat */
+    10u, /* 0x0C Dan */
+    3u,  /* 0x0D Sakura */
+    12u, /* 0x0E Rolento */
+    6u,  /* 0x0F Dhalsim */
+    4u,  /* 0x10 Zangief */
+    5u,  /* 0x11 Gen (Mantis) */
+    2u,  /* 0x12 Classic Chun-Li */
+    5u,  /* 0x13 Gen (Crane) */
+    9u,  /* 0x14 Shin Akuma */
+    4u,  /* 0x15 EX Zangief */
+    6u,  /* 0x16 EX Dhalsim */
+    0u,  /* 0x17 EX Ryu */
+    8u,  /* 0x18 EX M. Bison */
+    7u,  /* 0x19 EX Sagat */
+    1u,  /* 0x1A EX Ken */
+#ifdef GOLD
+    19u, /* 0x1B Evil Ryu */
+#else
+    0u,
+#endif
+    2u,  /* 0x1C EX Chun-Li */
+    3u,  /* 0x1D EX Sakura */
+#ifdef GOLD
+    18u, /* 0x1E Cammy */
+#else
+    0xFFu,
+#endif
+};
 
 /* Runtime state */
 static uint32_t s_vblanks;
 static uint32_t s_menu_hook_frame;
 static int16_t  s_prev_p1_hp, s_prev_p2_hp, s_prev_p1_sup;
 static uint16_t s_round_frames;
+static uint16_t s_prev_stage;
 static uint8_t  s_in_round;
-static uint8_t  s_wins;
+static uint8_t  s_ko_watch;
+static uint8_t  s_prev_combo;
+static uint8_t  s_prev_cc;
+static uint8_t  s_prev_ac;
+static uint8_t  s_prev_p1_wins;
+static uint8_t  s_prev_p2_wins;
+static uint8_t  s_no_continue;
 static uint8_t  s_was_open;
 static uint8_t  s_menu_cool;
 static uint8_t  s_af_init;
@@ -156,38 +252,37 @@ static uint8_t  s_cur_bal;
 #endif
 
 /* Static native text entries (MENU_TEXT_FN queues pointers drawn later in the frame!) */
-static const char s_str_ex[]   = "EX OPTIONS@@";
-static const char s_str_ach[]  = "ACHIEVEMENTS@@";
-static const char s_str_tri[]  = "\x92@@";
-static const char s_str_on[]   = "ON@@";
-static const char s_str_off[]  = "OFF@@";
+static const char s_str_ex[]       = "EX OPTIONS@@";
+static const char s_str_ach[]      = "ACHIEVEMENTS@@";
+static const char s_str_tri[]      = "\x92@@";
+static const char s_str_on[]       = "ON@@";
+static const char s_str_off[]      = "OFF@@";
+static const char s_str_pop_hdr[]  = "ACHIEVEMENT UNLOCKED@@";
 #ifdef GOLD
-static const char s_str_sub[]  = "SFA2 GOLD RESTORED@@";
-static const char s_str_gold[] = "GOLD@@";
-static const char s_str_sfa2[] = "SFA2@@";
-static const char s_str_cam[]  = "CAMMY@@";
-static const char s_str_hint[] = "START: EX CHARS  SHIN AKUMA  CAMMY@@";
+static const char s_str_sub[]      = "SFA2 GOLD RESTORED@@";
+static const char s_str_gold[]     = "GOLD@@";
+static const char s_str_sfa2[]     = "SFA2@@";
 #else
-static const char s_str_sub[]  = "SFA2 RESTORED@@";
-static const char s_str_hint[] = "HOLD START + BTN: CHUN-LI  AKUMA@@";
+static const char s_str_sub[]      = "SFA2 RESTORED@@";
 #endif
 static const char s_str_ex_foot[]  = "EXIT   D-PAD MOVE   X TOGGLE@@";
 static const char s_str_ach_foot[] = "EXIT   UP DOWN SCROLL   L R PAGE@@";
 
 static sfa2_text_t s_txt_ex;
 static sfa2_text_t s_txt_ach;
-static sfa2_text_t s_txt_hint;
-#ifdef GOLD
-static sfa2_text_t s_txt_cam;
-#endif
+static sfa2_text_t s_txt_pop1;
+static sfa2_text_t s_txt_pop2;
+static sfa2_text_t s_txt_fps;
+static char        s_pop_line[36];
+static char        s_fps_buf[12];
 
-/* Native EX OPTIONS / ACHIEVEMENTS screen text pool (all static, max 16 entries) */
+/* Native EX OPTIONS / ACHIEVEMENTS screen text pool (all static, max 18 entries) */
 #define NUI_MAX 18u
 static sfa2_text_t s_nui[NUI_MAX];
 static uint8_t     s_nui_n;
 static char        s_ach_hdr[40];
 static char        s_ach_rows[8][30];
-static char        s_ach_desc[40];
+static char        s_ach_desc[42];
 
 static void psx_flush_cache(void) {
     __asm__ volatile (
@@ -249,6 +344,32 @@ static void nterm(char *d) {
     *d++ = '@';
     *d++ = '@';
     *d   = '\0';
+}
+
+/* ---------------- Native In-Battle Popup & FPS Meter (Zero GP0 PIO, Zero Black Box) ---------------- */
+
+void port_draw_popup(const char *title, uint8_t pts) {
+    /* XvSF / MvC clean 2-line centered popup right below fighter names (center X = 184) */
+    char *p = s_pop_line;
+    p = ncat(p, title);
+    p = ncat(p, " (");
+    p = ncat_u32(p, pts);
+    *p++ = ')';
+    int len = (int)(p - s_pop_line);
+    nterm(p);
+
+    int16_t x2 = (int16_t)(184 - len * 4);
+    if (x2 < 8) x2 = 8;
+    queue_txt(&s_txt_pop1, 0x68, 0x3A, 0x08, 0x00, 0x00, 0x10u, s_str_pop_hdr); /* Gold */
+    queue_txt(&s_txt_pop2, x2,   0x46, 0x08, 0x00, 0x00, 0x1Au, s_pop_line);    /* White */
+}
+
+void port_draw_fps(uint8_t fps) {
+    char *p = s_fps_buf;
+    p = ncat_u32(p, fps);
+    p = ncat(p, " FPS");
+    nterm(p);
+    queue_txt(&s_txt_fps, 0x138, 0x0A, 0x08, 0x00, 0x00, 0x18u, s_fps_buf);
 }
 
 /* ---------------- Native EX OPTIONS & ACHIEVEMENTS Rendering ---------------- */
@@ -316,6 +437,10 @@ static void draw_native_ex_options(const ex_ach_state_t *st) {
     nui_add(0x38, 0xCE, 0x08, 0x00, 0x00, 0x1A, s_str_ex_foot);
 }
 
+void port_draw_ex_menu(const ex_ach_state_t *st) {
+    draw_native_ex_options(st);
+}
+
 static void draw_native_achievements(const ex_ach_state_t *st) {
     uint32_t cnt = 0u, pts = 0u, max_pts = 0u;
     ex_ach_get_totals(&cnt, &pts, &max_pts);
@@ -350,24 +475,30 @@ static void draw_native_achievements(const ex_ach_state_t *st) {
         b = ncat(b, sel ? ">" : " ");
         b = ncat(b, unl ? "[X] " : "[ ] ");
         b = ncat(b, port_achs[idx].title);
-        while ((b - start) < 23) *b++ = ' ';
+        while ((b - start) < 24) *b++ = ' ';
         *b++ = '+';
         b = ncat_u32(b, port_achs[idx].pts);
         *b++ = 'P';
         nterm(b);
 
         uint8_t clut = sel ? 0x10u : (unl ? 0x18u : 0x1Au);
-        nui_add(0x20, (int16_t)(0x38 + (int16_t)row * 0x0F), 0x08, 0x00, 0x00, clut, s_ach_rows[row]);
+        nui_add(0x18, (int16_t)(0x38 + (int16_t)row * 0x0F), 0x08, 0x00, 0x00, clut, s_ach_rows[row]);
     }
 
     /* Selected achievement description + status line */
     if (st->ach_sel < port_ach_count) {
         int unl = ex_ach_is_unlocked(st->ach_sel);
+        const char *raw_desc = port_achs[st->ach_sel].desc;
         char *d = s_ach_desc;
-        d = ncat(d, port_achs[st->ach_sel].desc);
+        if (raw_desc[0] == '*') {
+            d = ncat(d, "CLEAR ARCADE AS ");
+            d = ncat(d, raw_desc + 1);
+        } else {
+            d = ncat(d, raw_desc);
+        }
         d = ncat(d, unl ? " - UNLOCKED" : " - LOCKED");
         nterm(d);
-        nui_add(0x20, 0xB8, 0x08, 0x00, 0x00, unl ? 0x18u : 0x16u, s_ach_desc);
+        nui_add(0x18, 0xB8, 0x08, 0x00, 0x00, unl ? 0x18u : 0x16u, s_ach_desc);
     }
 
     /* Native Triangle button icon + white footer bar */
@@ -428,7 +559,6 @@ static void sfa2_menu_hook(void *a0, uint8_t *a1) {
     uint8_t open = ex_ach_is_open();
     if (open) {
         s_was_open = 1u;
-        /* Render EX OPTIONS or ACHIEVEMENTS natively on the clean black screen (no MODE SELECT clutter!) */
         ex_ach_state_t st;
         ex_ach_get_state(&st);
         if (open == 1u) draw_native_ex_options(&st);
@@ -570,23 +700,21 @@ static void gold_sa_pal2_clamp(void *a0) {
     if (saved == 0x1Eu) U8(fptr + 0xA7u) = 0x1Eu;
 }
 
-static void apply_hidden_gold(uint8_t hidden_on, int in_battle) {
+static void apply_hidden_gold(uint8_t hidden_on) {
     /* 1. Native Gold Cammy unlock flag (enables Cammy on Bison + 2x START & Random in VS Mode) */
     U8(CAMMY_FLAG_ADDR) = hidden_on ? 1u : 0u;
 
-    /* 2. VS Mode Character Select overlay (SELECT.PAC[7] @ 0x801AEA00) */
+    /* 2. VS Mode Character Select overlay (SELECT.PAC[7] @ 0x801AEA00)
+     * Symmetric 2-step START cycle for Akuma (0x02/0x14) and Sakura (0x0D/0x1D) across grids 1 & 3. */
     if (U32(0x801B1154u) == 0x3C038017u && U32(0x801B1158u) == 0x8063D77Fu) {
-        /* Grid 1 (1x START): Akuma -> Shin Akuma (0x14), Sakura -> EX Sakura (0x1D) */
         U8(0x801B5D10u + 20u + 16u) = hidden_on ? 0x14u : 0x02u;
+        U8(0x801B5D10u + 60u + 16u) = hidden_on ? 0x14u : 0x02u;
         U8(0x801B5D10u + 20u + 7u)  = hidden_on ? 0x1Du : 0x0Du;
-        if (hidden_on && !in_battle && !ex_ach_is_open()) {
-            queue_txt(&s_txt_hint, 0x18, 0xD4, 0x08, 0x00, 0x00, 0x16, s_str_hint);
-        }
+        U8(0x801B5D10u + 60u + 7u)  = hidden_on ? 0x1Du : 0x0Du;
     }
 
     /* 3. Arcade / Survival Character Select overlay (SELECTA.PAC[20] @ 0x80010000) */
     if (U32(0x80012970u) == 0x2C420006u && U32(0x80014D34u) == 0x90A500A7u) {
-        /* Hook visual table & palette lookups once full overlay has streamed in */
         uint32_t j_tbl  = 0x0C000000u | (((uint32_t)gold_sa_tbl_clamp  & 0x0FFFFFFFu) >> 2);
         uint32_t j_pal1 = 0x0C000000u | (((uint32_t)gold_sa_pal1_clamp & 0x0FFFFFFFu) >> 2);
         uint32_t j_pal2 = 0x0C000000u | (((uint32_t)gold_sa_pal2_clamp & 0x0FFFFFFFu) >> 2);
@@ -600,29 +728,24 @@ static void apply_hidden_gold(uint8_t hidden_on, int in_battle) {
             U32(0x80011BBCu) = j_pal1;
             U32(0x80014210u) = j_pal2;
             U32(0x8001437Cu) = j_pal2;
-            U8(0x800285E8u + 0x1Eu) = 0x0Au; /* base char map for 0x1E */
+            U8(0x800285E8u + 0x1Eu) = 0x0Au; /* base char map for 0x1E (keeps 1P/2P cursor on Bison!) */
             psx_flush_cache();
         }
-        /* Grid 1 (1x START): Akuma -> Shin Akuma (0x14), Sakura -> EX Sakura (0x1D)
-         * Grid 2 & 5 (2x START on Bison): M. Bison -> Cammy (0x1E) in Arcade & Survival! */
+        /* Symmetric cycles: Akuma (02/14), Sakura (0D/1D), Bison (0A/18/1E -> clean 3-step cycle!) */
         U8(0x80028690u + 20u  + 16u) = hidden_on ? 0x14u : 0x02u;
+        U8(0x80028690u + 60u  + 16u) = hidden_on ? 0x14u : 0x02u;
         U8(0x80028690u + 20u  + 7u)  = hidden_on ? 0x1Du : 0x0Du;
+        U8(0x80028690u + 60u  + 7u)  = hidden_on ? 0x1Du : 0x0Du;
         U8(0x80028690u + 40u  + 17u) = hidden_on ? 0x1Eu : 0x0Au;
+        U8(0x80028690u + 60u  + 17u) = hidden_on ? 0x0Au : 0x18u;
+        U8(0x80028690u + 80u  + 17u) = hidden_on ? 0x18u : 0x0Au;
         U8(0x80028690u + 100u + 17u) = hidden_on ? 0x1Eu : 0x18u;
-
-        if (hidden_on && !in_battle && !ex_ach_is_open()) {
-            queue_txt(&s_txt_hint, 0x18, 0xD4, 0x08, 0x00, 0x00, 0x16, s_str_hint);
-            if (U8(P1_CHR_ADDR) == 0x1Eu) {
-                /* Unmistakable native orange-gold CAMMY banner when selected in Arcade/Survival */
-                queue_txt(&s_txt_cam, 0x18, 0x9C, 0x10, 0x00, 0x02, 0x10, s_str_cam);
-            }
-        }
     }
 }
 #else
 /* ---------------- SFA2 Hidden Characters (Shin Akuma 0x14 & Classic Chun-Li 0x12) ---------------- */
 
-static void apply_hidden_sfa2(uint8_t hidden_on, int in_battle) {
+static void apply_hidden_sfa2(uint8_t hidden_on) {
     /* 1. Native SFA2 Shin Akuma unlock flag */
     U8(SHIN_AKUMA_ADDR) = hidden_on ? 0xFFu : 0x00u;
 
@@ -642,9 +765,6 @@ static void apply_hidden_sfa2(uint8_t hidden_on, int in_battle) {
             U32(0x80012130u) = lim_li;
             U32(0x800121A0u) = lim_li;
             psx_flush_cache();
-        }
-        if (hidden_on && !in_battle && !ex_ach_is_open()) {
-            queue_txt(&s_txt_hint, 0x20, 0xD4, 0x08, 0x00, 0x00, 0x16, s_str_hint);
         }
     }
 
@@ -677,9 +797,6 @@ static void apply_hidden_sfa2(uint8_t hidden_on, int in_battle) {
             U32(0x801B57A8u) = lim_sltiu;
             U32(0x801B57B0u) = lim_li;
             psx_flush_cache();
-        }
-        if (hidden_on && !in_battle && !ex_ach_is_open()) {
-            queue_txt(&s_txt_hint, 0x20, 0xD4, 0x08, 0x00, 0x00, 0x16, s_str_hint);
         }
     }
 }
@@ -724,22 +841,22 @@ void port_tick(uint8_t arcframes_on, uint8_t balance_mode,
     (void)balance_mode;
 #endif
 
-    /* 3. Read verified fighter RAM structs (signed int16_t 0..144) */
-    int16_t hp1  = S16(P1_HP_ADDR);
-    int16_t hp2  = S16(P2_HP_ADDR);
-    int16_t sup1 = S16(P1_SUP_ADDR);
-    int16_t sup2 = S16(P2_SUP_ADDR);
+    /* 3. Apply Hidden Characters unlock & Character Select overlay patches */
+#ifdef GOLD
+    apply_hidden_gold(hidden_on);
+#else
+    apply_hidden_sfa2(hidden_on);
+#endif
 
-    int in_battle = (hp1 >= 0 && hp1 <= 144 && hp2 >= 0 && hp2 <= 144 &&
+    /* 4. Read verified fighter & game-mode RAM structs */
+    int16_t  hp1  = S16(P1_HP_ADDR);
+    int16_t  hp2  = S16(P2_HP_ADDR);
+    int16_t  sup1 = S16(P1_SUP_ADDR);
+    int16_t  sup2 = S16(P2_SUP_ADDR);
+
+    int in_battle = (hp1 >= -64 && hp1 <= 144 && hp2 >= -64 && hp2 <= 144 &&
                      (hp1 > 0 || hp2 > 0) &&
                      sup1 >= 0 && sup1 <= 144 && sup2 >= 0 && sup2 <= 144);
-
-    /* 4. Apply Hidden Characters unlock & Character Select overlay patches */
-#ifdef GOLD
-    apply_hidden_gold(hidden_on, in_battle);
-#else
-    apply_hidden_sfa2(hidden_on, in_battle);
-#endif
 
     /* 5. Infinite Super (applied after reading sup1 so it cannot fake-trigger SUPER CHARGED) */
     if (inf_super_on && in_battle) {
@@ -747,22 +864,73 @@ void port_tick(uint8_t arcframes_on, uint8_t balance_mode,
         S16(P2_SUP_ADDR) = 144;
     }
 
-    /* 6. Achievement tracking — guarded against Attract/Demo mode (HUMAN_MASK_ADDR == 0) */
+    /* 6. Mode & cheat guards: never unlock in Attract/Demo, Training Mode, or with Infinite Super */
     uint8_t human_mask = U8(HUMAN_MASK_ADDR);
-    if (!ach_enabled || !in_battle || human_mask == 0u) {
+    uint8_t is_vs      = U8(IS_VERSUS_ADDR);
+    uint8_t is_train   = U8(IS_TRAIN_ADDR);
+#ifdef GOLD
+    uint8_t is_surv    = U8(IS_SURV_ADDR);
+    uint8_t is_akuma   = U8(IS_AKUMA_ADDR);
+    uint8_t is_arcade  = (human_mask != 0u && !is_vs && !is_train && !is_surv && !is_akuma) ? 1u : 0u;
+#else
+    uint8_t is_surv    = 0u;
+    uint8_t is_arcade  = (human_mask != 0u && !is_vs && !is_train) ? 1u : 0u;
+#endif
+
+    uint16_t stage       = U16(ARC_STAGE_ADDR);
+    uint16_t final_stage = U16(FINAL_STAGE_ADDR);
+    uint8_t  rtw         = U8(ROUNDS_WIN_ADDR);
+    uint8_t  p1_wins     = U8(P1_WINS_ADDR);
+    uint8_t  p2_wins     = U8(P2_WINS_ADDR);
+    uint8_t  combo       = U8(P2_COMBO_ADDR);
+    uint8_t  cc_state    = U8(P1_CC_STATE);
+    uint8_t  ac_state    = (U8(P1_AC_STATE) != 0u || U8(P1_BONUS_EVT) == 4u) ? 1u : 0u;
+
+    if (!is_arcade) s_no_continue = 0u;
+
+    if (!ach_enabled || !in_battle || human_mask == 0u || is_train != 0u) {
         s_in_round     = 0u;
+        s_ko_watch     = 0u;
         s_round_frames = 0u;
         s_prev_p1_hp   = hp1;
         s_prev_p2_hp   = hp2;
         s_prev_p1_sup  = sup1;
+        s_prev_combo   = combo;
+        s_prev_cc      = cc_state;
+        s_prev_ac      = ac_state;
+        s_prev_p1_wins = p1_wins;
+        s_prev_p2_wins = p2_wins;
+        s_prev_stage   = stage;
         return;
     }
 
-    if (hp1 == 144 && hp2 == 144 && !s_in_round) {
+    /* Arm active-round tracker on clean round start (and Survival Fight 2+ where P2 resets to 144) */
+    if (!s_in_round && hp1 > 0 && hp2 == 144 &&
+        (hp1 == 144 || (is_surv && s_prev_p2_hp <= 0))) {
         s_in_round     = 1u;
+        s_ko_watch     = 0u;
         s_round_frames = 0u;
         s_prev_p1_sup  = sup1;
+        s_prev_combo   = 0u;
+        s_prev_cc      = 0u;
+        s_prev_ac      = 0u;
+        if (is_arcade && stage == 0u && p1_wins == 0u && p2_wins == 0u) {
+            s_no_continue = 1u;
+        }
     }
+
+    /* Track P2 match win (continue / loss breaks No-Continue run) */
+    if (is_arcade && rtw >= 1u && rtw <= 5u && p2_wins >= rtw && s_prev_p2_wins < rtw) {
+        s_no_continue = 0u;
+    }
+
+#ifdef GOLD
+    /* 14 & 15: Survival Mode 5-Win & 10-Win Streaks (genuine stage increment in Survival) */
+    if (is_surv && stage != s_prev_stage && stage < 100u) {
+        if (stage >= 5u  && s_prev_stage < 5u)  ex_ach_unlock(14);
+        if (stage >= 10u && s_prev_stage < 10u) ex_ach_unlock(15);
+    }
+#endif
 
     if (s_in_round) {
         if (s_round_frames < 0xFFFFu) s_round_frames++;
@@ -771,47 +939,83 @@ void port_tick(uint8_t arcframes_on, uint8_t balance_mode,
         if (s_round_frames >= 10u && hp2 < s_prev_p2_hp && s_prev_p2_hp <= 144) {
             ex_ach_unlock(0);
         }
-        /* 1: Super Charged (genuine transition < 144 -> == 144 after round start, never on frame 1!) */
-        if (!inf_super_on && s_round_frames >= 30u && s_prev_p1_sup >= 0 && s_prev_p1_sup < 144 && sup1 == 144) {
+        /* 1: Super Charged (genuine < 144 -> == 144 transition, never on round start!) */
+        if (!inf_super_on && s_round_frames >= 30u &&
+            s_prev_p1_sup >= 0 && s_prev_p1_sup < 144 && sup1 == 144) {
             ex_ach_unlock(1);
         }
-        /* 2: Alpha Warrior (50+ damage dealt) */
-        if (s_round_frames >= 10u && hp2 <= 94 && s_prev_p2_hp > 94) {
+        /* 2: Alpha Counter! (genuine 0 -> 1 transition) */
+        if (s_round_frames >= 15u && ac_state && !s_prev_ac) {
             ex_ach_unlock(2);
         }
-        /* Round Win detection: P2 HP drops to 0 while P1 alive */
-        if (hp2 == 0 && s_prev_p2_hp > 0 && hp1 > 0) {
+        /* 3: Custom Combo! (genuine transition to P1_CC_STATE == 6) */
+        if (s_round_frames >= 15u && cc_state == 6u && s_prev_cc != 6u) {
+            ex_ach_unlock(3);
+        }
+        /* 4..6: 5-Hit, 10-Hit, 15-Hit Combos (verified P2 + 0x6A hit counter) */
+        if (s_round_frames >= 15u && combo > s_prev_combo && combo <= 99u) {
+            if (combo >= 5u  && s_prev_combo < 5u)  ex_ach_unlock(4);
+            if (combo >= 10u && s_prev_combo < 10u) ex_ach_unlock(5);
+            if (combo >= 15u && s_prev_combo < 15u) ex_ach_unlock(6);
+        }
+
+        /* Round Win detection: P2 HP drops to <= 0 while P1 alive */
+        if (hp2 <= 0 && s_prev_p2_hp > 0 && hp1 > 0) {
             s_in_round     = 0u;
             s_round_frames = 0u;
-            ex_ach_unlock(3); /* Knockout! */
-            if (hp1 == 144) ex_ach_unlock(4); /* Perfect Round */
-            if (hp1 < 25)   ex_ach_unlock(5); /* Comeback Kid */
-
-            /* Verified internal character IDs (SFA2 & SFA2 Gold) */
-            static const uint8_t cmap[][2] = {
-                {0x10, 6}, {0x15, 6},             /* Zangief / EX Zangief */
-                {0x11, 7}, {0x13, 7},             /* Gen (Mantis / Crane) */
-                {0x0D, 8}, {0x1D, 8},             /* Sakura / EX Sakura */
-                {0x00, 9}, {0x17, 9}, {0x1B, 9},  /* Ryu / EX Ryu / Evil Ryu */
-                {0x01, 10}, {0x1A, 10},           /* Ken / EX Ken */
-                {0x04, 11}, {0x12, 11}, {0x1C, 11}, /* Chun-Li / Classic / EX */
-                {0x02, 12}, {0x14, 12},           /* Akuma / Shin Akuma */
-                {0x0B, 13}, {0x19, 13},           /* Sagat / EX Sagat */
-                {0x0A, 14}, {0x18, 14},           /* M. Bison / EX Bison */
-                {0x0F, 15}, {0x16, 15},           /* Dhalsim / EX Dhalsim */
-            };
-            uint8_t cid = U8(P1_CHR_ADDR);
-            for (unsigned i = 0; i < sizeof(cmap) / 2u; i++) {
-                if (cmap[i][0] == cid) { ex_ach_unlock(cmap[i][1]); break; }
+            s_ko_watch     = 24u;
+            if (hp1 == 144) ex_ach_unlock(9);  /* Perfect Victory */
+            if (hp1 < 20)   ex_ach_unlock(10); /* Clutch Comeback */
+            if (cc_state == 6u || s_prev_cc == 6u) {
+                ex_ach_unlock(8);              /* Custom Finish! */
             }
-
-            s_wins++;
-            if (s_wins >= 3u)  ex_ach_unlock(16);
-            if (s_wins >= 10u) ex_ach_unlock(17);
         }
     }
 
-    s_prev_p1_hp  = hp1;
-    s_prev_p2_hp  = hp2;
-    s_prev_p1_sup = sup1;
+    /* Post-KO banner check (Super Combo Finish vs Custom Combo Finish via P1 + 0xBC) */
+    if (s_ko_watch > 0u) {
+        s_ko_watch--;
+        uint8_t fin = U8(P1_FIN_BANNER);
+        if (fin == 8u) {
+            ex_ach_unlock(8); /* Custom Finish! */
+            s_ko_watch = 0u;
+        } else if (fin != 0u) {
+            ex_ach_unlock(7); /* Shinkuu Finish! */
+            s_ko_watch = 0u;
+        }
+    }
+
+    /* Match Win detection (genuine p1_wins transition to rounds_to_win, e.g. 1 -> 2) */
+    if (rtw >= 1u && rtw <= 5u && p1_wins >= rtw && s_prev_p1_wins < rtw) {
+        /* 12: Demon Slayer (Defeat Shin Akuma 0x14 in Arcade or Gold Akuma Mode) */
+        if (!is_vs && U8(P2_CHR_ADDR) == 0x14u) {
+            ex_ach_unlock(12);
+        }
+        if (is_arcade) {
+            /* 11: Rival Vanquished (Win Stage 7 / index 6 in Arcade) */
+            if (stage == 6u) {
+                ex_ach_unlock(11);
+            }
+            /* Final Boss beaten -> Arcade Clear (Ending) + No-Continue Alpha Champion! */
+            if (final_stage >= 7u && stage >= final_stage) {
+                uint8_t cid = U8(P1_CHR_ADDR);
+                if (cid < 31u && k_char_to_ach[cid] != 0xFFu) {
+                    ex_ach_unlock((uint8_t)(CHAR_ACH_BASE + k_char_to_ach[cid]));
+                }
+                if (s_no_continue) {
+                    ex_ach_unlock(13); /* Alpha Champion (50P) */
+                }
+            }
+        }
+    }
+
+    s_prev_p1_hp   = hp1;
+    s_prev_p2_hp   = hp2;
+    s_prev_p1_sup  = sup1;
+    s_prev_combo   = combo;
+    s_prev_cc      = cc_state;
+    s_prev_ac      = ac_state;
+    s_prev_p1_wins = p1_wins;
+    s_prev_p2_wins = p2_wins;
+    s_prev_stage   = stage;
 }

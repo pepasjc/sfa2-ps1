@@ -50,6 +50,9 @@ uint16_t port_read_pad(void);
 uint32_t port_vblank_count(void);
 void     port_play_sfx(uint16_t sfx_id);
 uint8_t  port_uses_native_menu(void);
+void     port_draw_ex_menu(const ex_ach_state_t *st);
+void     port_draw_popup(const char *title, uint8_t pts);
+void     port_draw_fps(uint8_t fps);
 void     port_tick(uint8_t arcframes_on, uint8_t balance_mode,
                    uint8_t hidden_on, uint8_t inf_super_on, uint8_t ach_enabled);
 

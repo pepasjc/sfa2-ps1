@@ -85,13 +85,29 @@ def encode_char_dsm_gold(idx: int, spr: bytes) -> bytes:
         B.CACHE_DIR = old_cache
 
 
-def patch_exe_gold(exe: bytearray, dsm_code: bytes, lba_meta: dict[int, tuple[int, int]], spr_sizes: dict[int, int]) -> None:
+def patch_exe_gold(
+    exe: bytearray,
+    dsm_code: bytes,
+    lba_meta: dict[int, tuple[int, int]],
+    spr_sizes: dict[int, int],
+    stock_spr_sizes: dict[int, int],
+    stock_lba_map: dict[int, tuple[int, int, int]],
+) -> None:
     def va2off(va: int) -> int:
         return 0x800 + (va - T_ADDR)
     def r32(va: int) -> int:
         return struct.unpack_from("<I", exe, va2off(va))[0]
     def w32(va: int, val: int) -> None:
         struct.pack_into("<I", exe, va2off(va), val & 0xFFFFFFFF)
+
+    af_patches: list[tuple[int, int, int]] = []
+
+    def af_w32(va: int, full_val: int, stock_val: int) -> None:
+        full_val &= 0xFFFFFFFF
+        stock_val &= 0xFFFFFFFF
+        w32(va, full_val)
+        if full_val != stock_val:
+            af_patches.append((va, full_val, stock_val))
 
     # 1. DSM1 decoder in-place at 0x8011ddb8
     dec_off = va2off(TILE_DEC_VA)
@@ -104,15 +120,25 @@ def patch_exe_gold(exe: bytearray, dsm_code: bytes, lba_meta: dict[int, tuple[in
         e_lba = r32(va)
         if e_lba in lba_meta:
             new_sz, new_n = lba_meta[e_lba]
-            w32(va + 4, new_sz)
-            w32(va + 8, new_n)
+            if e_lba in stock_lba_map:
+                st_lba, st_sz, st_n = stock_lba_map[e_lba]
+                af_w32(va + 0, e_lba, st_lba)
+                af_w32(va + 4, new_sz, st_sz)
+                af_w32(va + 8, new_n, st_n)
+            else:
+                w32(va + 4, new_sz)
+                w32(va + 8, new_n)
             patched_tbl += 1
     assert patched_tbl == 67, f"Expected 67 PAC table entries, got {patched_tbl}"
 
     # 3. Update character sprite-size table at 0x8017c588 (entries 0..30)
     for idx in range(0x1F):
         aligned = (spr_sizes[idx] + 0xFF) & ~0xFF
-        w32(SPR_SZ_TBL_VA + idx * 4, aligned)
+        if idx in MIRROR_SRC:
+            st_aligned = (stock_spr_sizes[idx] + 0xFF) & ~0xFF
+            af_w32(SPR_SZ_TBL_VA + idx * 4, aligned, st_aligned)
+        else:
+            w32(SPR_SZ_TBL_VA + idx * 4, aligned)
 
     # 4. Move P2 sprite pool top (0x800fb100 -> 0x800d8000) & P2 overlay load base (0x801c7500 -> 0x800d8000)
     #    Keep type 0x3 (0x8017db40 & 0x8017e390 = Stage buffer) untouched at 0x800fb100!
@@ -146,8 +172,8 @@ def patch_exe_gold(exe: bytearray, dsm_code: bytes, lba_meta: dict[int, tuple[in
                 w32(p2_va + i * 4, v2 + delta_p2)
         for dst_i, src_i in [(16, 31), (17, 32), (19, 32), (21, 33), (13, 34), (29, 34)]:
             p1_full = r32(p1_va + src_i * 4)
-            w32(p1_va + dst_i * 4, p1_full)
-            w32(p2_va + dst_i * 4, p1_full + delta_p1_to_p2)
+            af_w32(p1_va + dst_i * 4, p1_full, r32(p1_va + dst_i * 4))
+            af_w32(p2_va + dst_i * 4, p1_full + delta_p1_to_p2, r32(p2_va + dst_i * 4))
 
     # T4 (0x8017c140 P1[25], 0x8017c1a4 P2[25]):
     # [21]=PL22/23 (Sakura), [22]=PL1F (Zangief), [23]=PL21 (EX Zangief), [24]=PL20 (Gen)
@@ -157,8 +183,8 @@ def patch_exe_gold(exe: bytearray, dsm_code: bytes, lba_meta: dict[int, tuple[in
             w32(0x8017C1A4 + i * 4, v2 + delta_p2)
     for dst_i, src_i in [(13, 21), (16, 22), (17, 24), (19, 24)]:
         p1_full = r32(0x8017C140 + src_i * 4)
-        w32(0x8017C140 + dst_i * 4, p1_full)
-        w32(0x8017C1A4 + dst_i * 4, p1_full + delta_p1_to_p2)
+        af_w32(0x8017C140 + dst_i * 4, p1_full, r32(0x8017C140 + dst_i * 4))
+        af_w32(0x8017C1A4 + dst_i * 4, p1_full + delta_p1_to_p2, r32(0x8017C1A4 + dst_i * 4))
     for mi in range(21, 25):
         p1_full = r32(0x8017C140 + mi * 4)
         w32(0x8017C1A4 + mi * 4, p1_full + delta_p1_to_p2)
@@ -172,8 +198,8 @@ def patch_exe_gold(exe: bytearray, dsm_code: bytes, lba_meta: dict[int, tuple[in
             w32(0x80171ECC + i * 4, v2 + delta_p1_to_p2)
     for dst_i, src_i in ((5, 23), (22, 24)):
         p1_full = r32(0x80171E5C + src_i * 4)
-        w32(0x80171E5C + dst_i * 4, p1_full)
-        w32(0x80171ECC + dst_i * 4, p1_full + delta_p1_to_p2)
+        af_w32(0x80171E5C + dst_i * 4, p1_full, r32(0x80171E5C + dst_i * 4))
+        af_w32(0x80171ECC + dst_i * 4, p1_full + delta_p1_to_p2, r32(0x80171ECC + dst_i * 4))
 
     # T3 (0x801760e4 P1[41], 0x80176188 P2[41]) & T5 (0x8017e654 P1[48], 0x8017e714 P2[48]):
     for p1_va, p2_va, n, upg_pairs in [
@@ -191,24 +217,33 @@ def patch_exe_gold(exe: bytearray, dsm_code: bytes, lba_meta: dict[int, tuple[in
                 w32(p2_va + i * 4, v2 + delta_p1_to_p2)
         for dst_i, src_i in upg_pairs:
             p1_full = r32(p1_va + src_i * 4)
-            w32(p1_va + dst_i * 4, p1_full)
-            w32(p2_va + dst_i * 4, p1_full + delta_p1_to_p2)
+            af_w32(p1_va + dst_i * 4, p1_full, r32(p1_va + dst_i * 4))
+            af_w32(p2_va + dst_i * 4, p1_full + delta_p1_to_p2, r32(p2_va + dst_i * 4))
 
     # 6. Gen stance switch (0x801316e8 P1, 0x801316f8 P2) -> Full Gen PL20 (+0x5c14)!
     assert r32(0x801316E8) == (0x0C000000 | ((0x801B4688 & 0x0FFFFFFF) >> 2))
     assert r32(0x801316F8) == (0x0C000000 | ((0x801CD188 & 0x0FFFFFFF) >> 2))
-    w32(0x801316E8, 0x0C000000 | (((P1_OVL_BASE + 0x5C14) & 0x0FFFFFFF) >> 2))
-    w32(0x801316F8, 0x0C000000 | (((P2_OVL_NEW  + 0x5C14) & 0x0FFFFFFF) >> 2))
+    af_w32(
+        0x801316E8,
+        0x0C000000 | (((P1_OVL_BASE + 0x5C14) & 0x0FFFFFFF) >> 2),
+        0x0C000000 | ((0x801B4688 & 0x0FFFFFFF) >> 2),
+    )
+    af_w32(
+        0x801316F8,
+        0x0C000000 | (((P2_OVL_NEW + 0x5C14) & 0x0FFFFFFF) >> 2),
+        0x0C000000 | (((0x801CD188 + delta_p2) & 0x0FFFFFFF) >> 2),
+    )
 
     # 7. Unified P1+P2 loader: bypass mirror-only PL1F..PL23 branch at 0x8014e204 -> j 0x8014e2a0; move a0, s1
     assert r32(0x8014E204) == 0x1630001A
     w32(0x8014E204, 0x08000000 | ((0x8014E2A0 & 0x0FFFFFFF) >> 2))
     w32(0x8014E208, 0x02202021)
 
-    # 8. Inject EX Options + Built-in Achievements module at 0x800f8000..0x800fb0ff
-    #    (verified 100% untouched 16 KB gap between max P2 overlay end 0x800f6f58 and stage buffer 0x800fb100;
-    # Place sfa2_gold_ex split across 100% untouched low RAM (0x8000c000 .text, 0x8000e600 .rodata/.bss)
-    # — zero collisions across boot, Title, Mode Select, Arcade/Char Select, and all battles!
+    # Emit Arcade Frames toggle header BEFORE compiling sfa2_port.c!
+    B.write_af_header(os.path.join(ROOT, "work", "gold_af_tables.h"), af_patches)
+
+    # 8. Place sfa2_gold_ex split across 100% untouched low RAM (0x8000c000 .text, 0x8000e600 .rodata/.bss)
+    #    — zero collisions across boot, Title, Mode Select, Arcade/Char Select, and all battles!
     sys.path.insert(0, os.path.join(ROOT, "common", "ex_ach"))
     import build_ex
     nm = PATHS["mips"] + "nm.exe"
@@ -222,10 +257,10 @@ def patch_exe_gold(exe: bytearray, dsm_code: bytes, lba_meta: dict[int, tuple[in
     )
     assert text_end <= 0x8000DFEC, f"sfa2_gold_ex .text overflowed 0x8000dfec: 0x{text_end:08x}"
     assert data_end <= 0x8000FFF0, f"sfa2_gold_ex .data/.bss overflowed 0x8000fff0: 0x{data_end:08x}"
-    t_src = 0x801AA400
+    t_src = 0x801A8000
     d_src = (t_src + len(tb) + 3) & ~3
-    stub1_va = 0x801AC800
-    stub2_va = 0x801AC880
+    stub1_va = 0x801AD000
+    stub2_va = 0x801AD080
     assert d_src + len(db) <= stub1_va, f"sfa2_gold_ex staging overflow: 0x{d_src+len(db):08x}"
     for src, blob in ((t_src, tb), (d_src, db)):
         off = va2off(src)
@@ -264,10 +299,14 @@ def main():
             mirror_ovls[idx] = [b for t, _, b in subs if t == 4][0]
         print(f"  PL{idx:02X}: spr {len(spr):7d} -> DSM1 {len(dsm_blobs[idx]):7d} B ({100*len(dsm_blobs[idx])/len(spr):4.1f}%)")
 
-    # 2. Rebuild all 67 PAC files (PL00..PL1E, PL00X..PL1EX, PL1F..PL23)
+    # 2. Rebuild character PAC files (PL00..PL1E, PL00X..PL1EX) with full frames,
+    #    and pack stock-truncated DSM1 PACs for upgraded chars into unused PL1F..PL23 pool
+    #    so ARCADE FRAMES: ON / OFF toggles live with zero sector overflow!
     pac_updates: dict[str, tuple[int, bytes, int]] = {}
     lba_meta: dict[int, tuple[int, int]] = {}
     spr_sizes: dict[int, int] = {}
+    stock_spr_sizes: dict[int, int] = {idx: len(dsm_blobs[idx]) for idx in range(0x1F)}
+    stock_pacs: dict[tuple[int, str], tuple[bytes, int]] = {}
 
     for idx in range(0x24):
         for suf, spr_tp, ovl_tp in (("", 1, 4), ("X", 2, 5)):
@@ -276,9 +315,27 @@ def main():
             fname = f"PL{idx:02X}{suf}.PAC"
             lba, old_sz = fmap["PAC/" + fname]
             subs = B.parse_pac(d.read(lba, old_sz))
+            if idx >= 0x1F:
+                lba_meta[lba] = (old_sz, len(subs))
+                continue
+
             src_idx = MIRROR_SRC.get(idx, idx)
             new_spr = dsm_blobs[src_idx]
             spr_sizes[idx] = len(new_spr)
+
+            # Build stock-truncated DSM1 PAC for upgraded characters (share PL11/PL11X with PL13/PL13X)
+            if idx in MIRROR_SRC and idx != 0x13:
+                st_subs = []
+                for t, hdr, body in subs:
+                    if t == spr_tp:
+                        st_subs.append((t, hdr, dsm_blobs[idx]))
+                    elif t == ovl_tp:
+                        st_ovl = body if suf == "" else B.reloc_sfa2_ovl(body, P2_OVL_OLD, P2_OVL_NEW, max_sz=0x22000)
+                        st_subs.append((t, hdr, st_ovl))
+                    else:
+                        st_subs.append((t, hdr, body))
+                st_pac = B.rebuild_pac(st_subs)
+                stock_pacs[(idx, suf)] = (st_pac, len(st_subs))
 
             new_subs = []
             for t, hdr, body in subs:
@@ -310,10 +367,44 @@ def main():
             pac_updates[fname] = (lba, new_pac, len(new_subs))
             lba_meta[lba] = (len(new_pac), len(new_subs))
 
+    # Verify PL1F..PL23 contiguous disc pool and pack the 10 stock-truncated DSM1 PACs into it
+    pool_specs = [fmap[f"PAC/PL{m:02X}.PAC"] for m in (0x1F, 0x20, 0x21, 0x22, 0x23)]
+    pool_start_lba = pool_specs[0][0]
+    cur_end = pool_start_lba
+    for m_lba, m_sz in pool_specs:
+        assert m_lba == cur_end, f"Gold mirror pool non-contiguous: {m_lba} != {cur_end}"
+        cur_end += (m_sz + 0x7FF) // 0x800
+    pool_total_secs = cur_end - pool_start_lba
+
+    pool_buf = bytearray()
+    stock_lba_map: dict[int, tuple[int, int, int]] = {}
+    stock_key_loc: dict[tuple[int, str], tuple[int, int, int]] = {}
+    for key in [
+        (0x0D, ""), (0x0D, "X"), (0x10, ""), (0x10, "X"),
+        (0x11, ""), (0x11, "X"), (0x15, ""), (0x15, "X"),
+        (0x1D, ""), (0x1D, "X"),
+    ]:
+        st_pac, st_nsub = stock_pacs[key]
+        assert (len(pool_buf) & 0x7FF) == 0
+        st_lba = pool_start_lba + (len(pool_buf) // 0x800)
+        pool_buf += st_pac
+        pad = (-len(st_pac)) & 0x7FF
+        if pad:
+            pool_buf += bytes(pad)
+        stock_key_loc[key] = (st_lba, len(st_pac), st_nsub)
+        orig_lba = fmap[f"PAC/PL{key[0]:02X}{key[1]}.PAC"][0]
+        stock_lba_map[orig_lba] = (st_lba, len(st_pac), st_nsub)
+        print(f"  [STOCK POOL] PL{key[0]:02X}{key[1]}.PAC -> LBA {st_lba} ({len(st_pac):7d} B, {st_nsub} subs)")
+    for suf in ("", "X"):
+        stock_lba_map[fmap[f"PAC/PL13{suf}.PAC"][0]] = stock_key_loc[(0x11, suf)]
+    pool_used_secs = len(pool_buf) // 0x800
+    assert pool_used_secs <= pool_total_secs, f"Gold stock PAC pool overflow: {pool_used_secs} > {pool_total_secs}"
+    print(f"[pool] Packed 10 stock PACs into PL1F..PL23 pool: {pool_used_secs}/{pool_total_secs} sectors ({pool_total_secs - pool_used_secs} spare!)")
+
     # 3. Patch SLUS_005.84
     exe_lba, exe_sz = fmap["SLUS_005.84"]
     exe = bytearray(d.read(exe_lba, exe_sz))
-    patch_exe_gold(exe, dsm_code, lba_meta, spr_sizes)
+    patch_exe_gold(exe, dsm_code, lba_meta, spr_sizes, stock_spr_sizes, stock_lba_map)
 
     # 4. Write build/sfa2_gold_restored.bin + .cue
     os.makedirs(BUILD_DIR, exist_ok=True)
@@ -325,6 +416,7 @@ def main():
 
     with open(out_bin, "r+b") as f:
         psx_disc.write_file_sectors(f, exe_lba, bytes(exe))
+        psx_disc.write_file_sectors(f, pool_start_lba, bytes(pool_buf))
         dir_updates = {}
         for fname, (lba, new_pac, _) in pac_updates.items():
             psx_disc.write_file_sectors(f, lba, new_pac)
@@ -333,7 +425,7 @@ def main():
         n_dir = psx_disc.update_dir_entries(f, pac_lba, pac_sz, dir_updates)
         assert n_dir == len(dir_updates)
 
-    print(f"[done] Built {out_bin} (67 PACs updated, SLUS_005.84 patched!)")
+    print(f"[done] Built {out_bin} ({len(pac_updates)} PACs updated + 10 stock toggle PACs in pool, SLUS_005.84 patched!)")
 
 
 if __name__ == "__main__":

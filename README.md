@@ -30,14 +30,24 @@ Unlocks all **5 on-disc full mirror packs** (`PL1F..PL23`) in every matchup (bot
 
 - **Verified Performance (Beetle PSX, Stock 2 MB Hardware)**: Zangief vs Gen stock `696f (11.60s)` → restored **`644f (10.73s)` (-0.87s faster even with +4,848 extra tiles!)**, locked **60 FPS** (`296/300` unique combat frames).
 
-## EX Options, Built-in Achievements & Hidden Characters
+## EX Options, Built-in Achievements, Balance & Hidden Characters
 
-**`EX OPTIONS`** and **`ACHIEVEMENTS`** are integrated directly into the **Main Menu (`MODE SELECT`)** in both games using the native 16×16 Capcom arcade font (and can also be toggled anytime with **`L2 + R2`** or **`SELECT + L2`**):
-- **Hidden Characters Unlocked (ON by default)**:
-  - **SFA2 (`SLUS_002.58`)**: Hold `SELECT` on Character Select = **Classic Chun-Li** (L1/R1 Heavy Punch / Heavy Kick are completely untouched!).
-  - **SFA2 Gold (`SLUS_005.84`)**: Hold `SELECT` on Character Select = **Cammy (playable in ALL modes, including Arcade!)** (L1/R1 completely untouched!).
-- **Infinite Super** toggle, **FPS Meter**, and **18 Built-in Achievements** with live unlock popups & scrollable viewer (automatically guarded against Attract/Demo mode).
-- **Real PS1 / MiSTer FPGA Hardware Safe**: Zero-VRAM GP0 FIFO renderer polls `GPUSTAT` bit 26 (`0x04000000`, Ready for Cmd Word), and the runtime lives in verified untouched RAM (`0x801d4000` in SFA2, `0x800f8000` in SFA2 Gold) completely isolated from character/menu/stage overlays and heap/BSS.
+**`ACHIEVEMENTS`** and **`EX OPTIONS`** are integrated directly into the **Main Menu (`MODE SELECT`)** in both games using SFA2's native Capcom arcade fonts, palettes, and menu SFX — matching the original **`OPTION MODE`** aesthetic on a clean black screen (and can also be toggled anytime mid-match with **`L2 + R2`** or **`SELECT + L2`**):
+- **Main Menu (`MODE SELECT`) Order**:
+  - **SFA2 (`SLUS_002.58`)**: `ARCADE MODE` / `VERSUS MODE` / `TRAINING MODE` / **`ACHIEVEMENTS`** / **`EX OPTIONS`** / `OPTION` / `BACKUP`
+  - **SFA2 Gold (`SLUS_005.84`)**: `ARCADE MODE` / `VERSUS MODE` / `SURVIVAL MODE` / `AKUMA MODE` / **`ACHIEVEMENTS`** / **`EX OPTIONS`** / `OPTION` / `BACKUP`
+- **`ARCADE FRAMES: ON / OFF` (Default: `ON`, Both Games)**:
+  - Live toggle between the restored full mirror-match character packs (`+5,296` tiles in SFA2; `+7,520` tiles in SFA2 Gold) and the stock truncated PS1 character packs (packed contiguously into the unused `PL15..PL17` / `PL1F..PL23` disc pools with zero sector overflow) so players can A/B compare at any time.
+- **`BALANCE: GOLD / SFA2` (Default: `GOLD`, SFA2 Gold Only)**:
+  - Restores vanilla **Street Fighter Alpha 2** battle balance inside SFA2 Gold (`SLUS_005.84`):
+    - **Alpha Counter threshold & cost**: restored from Gold's **1.5 bars (`72`)** back to vanilla SFA2's **1.0 bar (`48`)** (`0x8012CF74`, `0x8012FEBC`, `0x80141268`, `0x80141314`).
+    - **Defender block meter gain**: restored from Gold's **`+2`** back to vanilla SFA2's **`+3`** (`0x8013ABD4`).
+  - *(PS1 `SLUS_002.58` was CPS2-audited and already matches vanilla CPS2 SFA2 balance constants.)*
+- **`HIDDEN CHARS: ON / OFF` (Default: `ON`, Both Games)**:
+  - **SFA2 (`SLUS_002.58`)**: Natively unlocks **Shin Akuma** (`0x8016E862 = 0xFF`) and shortens the 3-second (`180`-frame) secret hold in Arcade, Training, and Versus Character Select to an instant 1-frame hold supporting **either `START` or `SELECT`** + attack button on **Chun-Li** (**Classic Chun-Li**) and **Akuma** (**Shin Akuma**).
+  - **SFA2 Gold (`SLUS_005.84`)**: Natively unlocks **Cammy** (`0x8016D77F = 1`) and makes **Cammy playable in Versus, Arcade, and Survival modes** (highlight M. Bison and press `START` twice), plus grants 1× `START` direct selection for **Shin Akuma** (on Akuma), **Evil Ryu** (on Ryu), **EX Sakura** (on Sakura), **Classic Chun-Li** (on Chun-Li), and all EX characters.
+- **Infinite Super**, **Achievement Popups**, **FPS Meter**, and **18 Built-in Achievements** with native scrollable viewer and live combat popups (using verified fighter HP/Super/Char RAM structs, active-combat transition guards so achievements never falsely trigger on round start, and `HUMAN_MASK` attract-mode guards).
+- **Real PS1 / MiSTer FPGA Hardware Safe**: Zero-VRAM GP0 FIFO popup renderer polls `GPUSTAT` bit 26 (`0x04000000`, Ready for Cmd Word), boot stubs call BIOS `FlushCache()` (`A(44h)`), and the runtime lives in verified untouched RAM (`0x801d4000` in SFA2; split across untouched low RAM `0x8000c000` + `0x8000e600` in SFA2 Gold) completely isolated from character/menu/stage overlays and heap/BSS.
 
 ## Technical Highlights
 

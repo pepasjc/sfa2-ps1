@@ -29,7 +29,7 @@ def build_ex_ach(
             gcc, "-c", "-Os", "-ffreestanding", "-march=r3000", "-EL", "-G0",
             "-fno-builtin", "-fno-pic", "-mno-abicalls",
             "-ffunction-sections", "-fdata-sections",
-            "-I", ex_dir, *defs, s, "-o", o
+            "-I", ex_dir, "-I", work_dir, *defs, s, "-o", o
         ], check=True)
         objs.append(o)
 
@@ -94,7 +94,7 @@ def build_ex_ach_split(
             gcc, "-c", "-Os", "-ffreestanding", "-march=r3000", "-EL", "-G0",
             "-fno-builtin", "-fno-pic", "-mno-abicalls",
             "-ffunction-sections", "-fdata-sections",
-            "-I", ex_dir, *defs, s, "-o", o
+            "-I", ex_dir, "-I", work_dir, *defs, s, "-o", o
         ], check=True)
         objs.append(o)
 
@@ -103,10 +103,15 @@ def build_ex_ach_split(
 ENTRY(ex_ach_putdispenv)
 SECTIONS {{
   . = 0x{text_va:08x};
-  .text : {{ *ex_ach*.o(.text*) }}
+  .text : {{
+    *sfa2_port*.o(.text*)
+    *psx_osd*.o(.text*)
+    *sfa2_port*.o(.rodata.s_af_patches)
+    *psx_osd*.o(.rodata*)
+  }}
   _etext = .;
   . = 0x{data_va:08x};
-  .text2 : {{ *(EXCLUDE_FILE(*ex_ach*.o) .text*) }}
+  .text2 : {{ *(.text*) }}
   .rodata : {{ *(.rodata*) }}
   .data : {{ *(.data*) }}
   _edata = .;

@@ -28,6 +28,7 @@ static uint8_t  g_opt_fps;      /* 0 = OFF (default), 1 = ON */
 
 /* Overlay UI state: 0 = closed, 1 = EX OPTIONS, 2 = ACHIEVEMENTS */
 static uint8_t  g_ui_mode;
+static uint8_t  g_ui_ret;
 static uint8_t  g_ex_sel;
 static uint8_t  g_ach_sel;
 static uint8_t  g_ach_scroll;
@@ -63,6 +64,18 @@ void ex_ach_unlock(uint8_t idx) {
             g_pop_tail = next;
         }
     }
+}
+
+void ex_ach_open(uint8_t mode) {
+    g_ui_mode = mode;
+    g_ui_ret = 0u;
+    g_pad_prev = 0xFFFFu;
+    if (mode == 1u) g_ex_sel = 0u;
+    if (mode == 2u) { g_ach_sel = 0u; g_ach_scroll = 0u; }
+}
+
+uint8_t ex_ach_is_open(void) {
+    return g_ui_mode;
 }
 
 static char *str_cat(char *dst, const char *src) {
@@ -118,7 +131,7 @@ static void handle_ui_input(uint16_t pad, uint16_t nw) {
             switch (g_ex_sel) {
                 case 0: g_opt_hidden   ^= 1u; break;
                 case 1: g_opt_infsuper ^= 1u; break;
-                case 2: g_ui_mode = 2u; break;
+                case 2: g_ui_ret = 1u; g_ui_mode = 2u; break;
                 case 3: g_opt_popups   ^= 1u; break;
                 case 4: g_opt_fps      ^= 1u; break;
                 case 5: g_ui_mode = 0u; break;
@@ -126,7 +139,7 @@ static void handle_ui_input(uint16_t pad, uint16_t nw) {
         }
     } else if (g_ui_mode == 2u) {
         /* ACHIEVEMENTS viewer */
-        if (nw & (PAD_TRI | PAD_CIR)) { g_ui_mode = 1u; return; }
+        if (nw & (PAD_TRI | PAD_CIR)) { g_ui_mode = g_ui_ret; return; }
         if (port_ach_count == 0u) return;
         if (act & PAD_UP) {
             g_ach_sel = (g_ach_sel == 0u) ? (uint8_t)(port_ach_count - 1u) : (uint8_t)(g_ach_sel - 1u);
@@ -271,7 +284,7 @@ void ex_ach_putdispenv(psx_dispenv_t *env) {
         g_opt_infsuper = 0u;
         g_opt_popups = 1u;
         g_opt_fps = 0u;
-        g_hint_timer = 180u; /* Brief boot/title hint */
+        g_hint_timer = 0u;   /* EX Options & Achievements live directly in the Main Menu */
         g_last_vb = port_vblank_count();
         g_fps_val = 60u;
     }

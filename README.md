@@ -32,11 +32,12 @@ Unlocks all **5 on-disc full mirror packs** (`PL1F..PL23`) in every matchup (bot
 
 ## EX Options, Built-in Achievements & Hidden Characters
 
-Press **`L2 + R2`** (or **`SELECT + L2`**) at any time to open the zero-VRAM GP0 **EX Options** overlay (`common/ex_ach/` + `asm/sfa2_port.c`):
+**`EX OPTIONS`** and **`ACHIEVEMENTS`** are integrated directly into the **Main Menu (`MODE SELECT`)** in both games using the native 16×16 Capcom arcade font (and can also be toggled anytime with **`L2 + R2`** or **`SELECT + L2`**):
 - **Hidden Characters Unlocked (ON by default)**:
-  - **SFA2 (`SLUS_002.58`)**: Hold `SELECT` = **Classic Chun-Li**, `L1` = **Shin Akuma**, `R1` = **Akuma** on Character Select.
-  - **SFA2 Gold (`SLUS_005.84`)**: Hold `SELECT` = **Cammy (playable in ALL modes, including Arcade!)**, `L1` = **Shin Akuma**, `R1` = **Evil Ryu** on Character Select.
-- **Infinite Super** toggle, **FPS Meter**, and **18 Built-in Achievements** with live unlock popups & scrollable viewer.
+  - **SFA2 (`SLUS_002.58`)**: Hold `SELECT` on Character Select = **Classic Chun-Li** (L1/R1 Heavy Punch / Heavy Kick are completely untouched!).
+  - **SFA2 Gold (`SLUS_005.84`)**: Hold `SELECT` on Character Select = **Cammy (playable in ALL modes, including Arcade!)** (L1/R1 completely untouched!).
+- **Infinite Super** toggle, **FPS Meter**, and **18 Built-in Achievements** with live unlock popups & scrollable viewer (automatically guarded against Attract/Demo mode).
+- **Real PS1 / MiSTer FPGA Hardware Safe**: Zero-VRAM GP0 FIFO renderer polls `GPUSTAT` bit 26 (`0x04000000`, Ready for Cmd Word), and the runtime lives in verified untouched RAM (`0x801d4000` in SFA2, `0x800f8000` in SFA2 Gold) completely isolated from character/menu/stage overlays and heap/BSS.
 
 ## Technical Highlights
 

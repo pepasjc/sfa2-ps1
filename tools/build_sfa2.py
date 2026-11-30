@@ -347,12 +347,13 @@ def patch_exe(exe: bytearray, dsm_code: bytes, lba_meta: dict[int, tuple[int, in
     w32(0x8014ECB0, 0x08000000 | ((0x8014ED2C & 0x0FFFFFFF) >> 2))
     w32(0x8014ECB4, 0x02202021)
 
-    # 8. Inject EX Options + Built-in Achievements module (copied at boot to 0x801ae300..0x801affff,
+    # 8. Inject EX Options + Built-in Achievements module (copied at boot to 0x801d4000..0x801ddfff,
+    #    100% untouched freed old-P2-overlay RAM well above max P1 overlay 0x801cec9c and below 0x801e0000;
     #    hooked at PutDispEnv caller 0x8011955c)
     sys.path.insert(0, os.path.join(ROOT, "common", "ex_ach"))
     import build_ex
     nm = PATHS["mips"] + "nm.exe"
-    ex_dst = 0x801AE300
+    ex_dst = 0x801D4000
     ex_src = 0x801AC000
     stub_va = 0x801AE200
     ex_bin, ex_entry, ex_end = build_ex.build_ex_ach(
@@ -361,7 +362,7 @@ def patch_exe(exe: bytearray, dsm_code: bytes, lba_meta: dict[int, tuple[int, in
         os.path.join(ROOT, "asm", "sfa2_port.c"),
         ex_dst, os.path.join(ROOT, "work"), tag="sfa2_ex",
     )
-    assert ex_end <= 0x801B0000, f"sfa2_ex overflowed 0x801b0000: 0x{ex_end:08x}"
+    assert ex_end <= 0x801DE000, f"sfa2_ex overflowed 0x801de000: 0x{ex_end:08x}"
     assert len(ex_bin) <= (stub_va - ex_src)
     # Place payload at ex_src (inside zero BSS region on disc) and copy stub at stub_va
     s_off = va2off(ex_src)

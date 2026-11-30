@@ -205,12 +205,13 @@ def patch_exe_gold(exe: bytearray, dsm_code: bytes, lba_meta: dict[int, tuple[in
     w32(0x8014E204, 0x08000000 | ((0x8014E2A0 & 0x0FFFFFFF) >> 2))
     w32(0x8014E208, 0x02202021)
 
-    # 8. Inject EX Options + Built-in Achievements module (copied at boot to 0x801aca00..0x801ae9ff,
-    #    hooked at PutDispEnv caller 0x80119608)
+    # 8. Inject EX Options + Built-in Achievements module at 0x800f8000..0x800fb0ff
+    #    (verified 100% untouched 16 KB gap between max P2 overlay end 0x800f6f58 and stage buffer 0x800fb100;
+    #    zero across boot, SELECT.PAC, SELECTA.PAC, and all battles; hooked at PutDispEnv caller 0x80119608)
     sys.path.insert(0, os.path.join(ROOT, "common", "ex_ach"))
     import build_ex
     nm = PATHS["mips"] + "nm.exe"
-    ex_dst = 0x801ACA00
+    ex_dst = 0x800F8000
     ex_src = 0x801AA400
     stub_va = 0x801AC800
     ex_bin, ex_entry, ex_end = build_ex.build_ex_ach(
@@ -219,7 +220,7 @@ def patch_exe_gold(exe: bytearray, dsm_code: bytes, lba_meta: dict[int, tuple[in
         os.path.join(ROOT, "asm", "sfa2_port.c"),
         ex_dst, os.path.join(ROOT, "work"), extra_defs=["GOLD"], tag="sfa2_gold_ex",
     )
-    assert ex_end <= 0x801AEA00, f"sfa2_gold_ex overflowed 0x801aea00: 0x{ex_end:08x}"
+    assert ex_end <= 0x800FB100, f"sfa2_gold_ex overflowed 0x800fb100: 0x{ex_end:08x}"
     assert len(ex_bin) <= (stub_va - ex_src)
     s_off = va2off(ex_src)
     assert all(b == 0 for b in exe[s_off : s_off + len(ex_bin)])

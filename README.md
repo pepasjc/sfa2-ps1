@@ -1,9 +1,10 @@
-# Street Fighter Alpha 2 (PS1) — Full Frame Restoration & Fast-Load Patch
+# Street Fighter Alpha 2 & Alpha 2 Gold (PS1) — Full Frame Restoration, Fast-Load & EX Options
 
-Restores **+5,296 full arcade animation tiles** on a **stock 2 MB PlayStation 1 console** (`SLUS_002.58`, USA) while **reducing CD-ROM battle load times** and maintaining **full 60 FPS** — with **zero arcade ROMs required**.
+Restores **all cut mirror-match animation tiles** on a **stock 2 MB PlayStation 1 console** for both **Street Fighter Alpha 2** (`SLUS_002.58`, **+5,296 tiles**) and **Street Fighter Alpha 2 Gold** (`SLUS_005.84` / *Street Fighter Collection Disc 2*, **+7,520 tiles**), while **reducing CD-ROM battle load times**, maintaining **full 60 FPS**, and adding an in-game **EX Options + Built-in Achievements + Hidden Characters Unlocked** overlay — with **zero arcade ROMs required** (all non-mirror characters were CPS2-audited and verified to already have 100% of their arcade tiles on disc).
 
 ## What Was Restored
 
+### Street Fighter Alpha 2 (`SLUS_002.58`)
 On PlayStation 1, Capcom shipped full-frame mirror-match character packs (`PL15.PAC` Sakura, `PL16.PAC` Zangief, `PL17.PAC` Gen) that only loaded during mirror matches because the stock sprite compression and 96 KB P2 overlay slot (`0x801c8000`) couldn't fit two full characters in 2 MB RAM.
 
 This patch unlocks all three full characters in **every matchup (both P1 and P2)**:
@@ -14,6 +15,28 @@ This patch unlocks all three full characters in **every matchup (both P1 and P2)
 | **Zangief** (`PL10`/`PL10X` ← `PL16`) | 6,672 | **9,648** | **+2,976 tiles** | 815,104 → 681,984 B (**-16.3%**) |
 | **Gen** (`PL11`/`PL11X`/`PL13`/`PL13X` ← `PL17`) | 6,000 | **7,872** | **+1,872 tiles** | 763,904 → 628,736 B (**-17.7%**) |
 | **All 24 Character Sprite Banks (`PL00..PL17`)** | — | — | **DSM1 Codec** | 9,345,704 → 5,069,712 B (**-45.8%**) |
+
+### Street Fighter Alpha 2 Gold (`SLUS_005.84`)
+Unlocks all **5 on-disc full mirror packs** (`PL1F..PL23`) in every matchup (both P1 and P2) and re-encodes all 36 character banks (`PL00..PL23`, including PS1/Saturn-exclusive Cammy `PL1E`) with `DSM1`:
+
+| Character | Restored Mirror Pack | Restored Gain |
+| --- | --- | ---: |
+| **Zangief** (`PL10`/`PL10X`) | `PL1F` (Full Zangief) | **+2,976 tiles** |
+| **Gen** (`PL11`/`PL11X`/`PL13`/`PL13X`) | `PL20` (Full Gen) | **+1,872 tiles** |
+| **EX/Classic Zangief** (`PL15`/`PL15X`) | `PL21` (Full EX Zangief) | **+1,776 tiles** |
+| **Sakura** (`PL0D`/`PL0DX`) | `PL22` (Full Sakura) | **+448 tiles** |
+| **EX/Dark Sakura** (`PL1D`/`PL1DX`) | `PL23` (Full EX Sakura) | **+448 tiles** |
+| **Total Restored** | **5 Mirror Packs** | **+7,520 full arcade tiles** |
+
+- **Verified Performance (Beetle PSX, Stock 2 MB Hardware)**: Zangief vs Gen stock `696f (11.60s)` → restored **`644f (10.73s)` (-0.87s faster even with +4,848 extra tiles!)**, locked **60 FPS** (`296/300` unique combat frames).
+
+## EX Options, Built-in Achievements & Hidden Characters
+
+Press **`L2 + R2`** (or **`SELECT + L2`**) at any time to open the zero-VRAM GP0 **EX Options** overlay (`common/ex_ach/` + `asm/sfa2_port.c`):
+- **Hidden Characters Unlocked (ON by default)**:
+  - **SFA2 (`SLUS_002.58`)**: Hold `SELECT` = **Classic Chun-Li**, `L1` = **Shin Akuma**, `R1` = **Akuma** on Character Select.
+  - **SFA2 Gold (`SLUS_005.84`)**: Hold `SELECT` = **Cammy (playable in ALL modes, including Arcade!)**, `L1` = **Shin Akuma**, `R1` = **Evil Ryu** on Character Select.
+- **Infinite Super** toggle, **FPS Meter**, and **18 Built-in Achievements** with live unlock popups & scrollable viewer.
 
 ## Technical Highlights
 
@@ -31,10 +54,12 @@ This patch unlocks all three full characters in **every matchup (both P1 and P2)
 
 ## Building
 
-No copyrighted game files are included in this repository. Supply your own legally dumped USA `SLUS_002.58` disc image (`disc/sfa2.bin` + `disc/sfa2.cue`) and configure `local_paths.json` with your `mipsel-none-elf-` toolchain path:
+No copyrighted game files are included in this repository. Supply your own legally dumped USA `SLUS_002.58` (`disc/sfa2.bin` + `.cue`) and/or `SLUS_005.84` (`disc/sfa2_gold.bin` + `.cue`) disc images and configure `local_paths.json` with your `mipsel-none-elf-` toolchain path:
 
 ```bash
+# Street Fighter Alpha 2 (SLUS_002.58) -> build/sfa2_restored.bin/.cue
 python tools/build_sfa2.py
-```
 
-The patched disc image is written to `build/sfa2_restored.bin` + `build/sfa2_restored.cue`.
+# Street Fighter Alpha 2 Gold (SLUS_005.84) -> build/sfa2_gold_restored.bin/.cue
+python tools/build_sfa2_gold.py
+```

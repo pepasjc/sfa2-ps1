@@ -347,7 +347,37 @@ def patch_exe(exe: bytearray, dsm_code: bytes, lba_meta: dict[int, tuple[int, in
     w32(0x8014ECB0, 0x08000000 | ((0x8014ED2C & 0x0FFFFFFF) >> 2))
     w32(0x8014ECB4, 0x02202021)
 
-    print(f"[exe] Patched SLUS_002.58: DSM1 @ 0x{TILE_DEC_VA:08x}, P2 ovl @ 0x{P2_OVL_NEW:08x}, Full Sakura/Zangief/Gen active for ALL matchups!")
+    # 8. Inject EX Options + Built-in Achievements module (copied at boot to 0x801ae300..0x801affff,
+    #    hooked at PutDispEnv caller 0x8011955c)
+    sys.path.insert(0, os.path.join(ROOT, "common", "ex_ach"))
+    import build_ex
+    nm = PATHS["mips"] + "nm.exe"
+    ex_dst = 0x801AE300
+    ex_src = 0x801AC000
+    stub_va = 0x801AE200
+    ex_bin, ex_entry, ex_end = build_ex.build_ex_ach(
+        GCC, LD, OBJCOPY, nm,
+        os.path.join(ROOT, "common", "ex_ach"),
+        os.path.join(ROOT, "asm", "sfa2_port.c"),
+        ex_dst, os.path.join(ROOT, "work"), tag="sfa2_ex",
+    )
+    assert ex_end <= 0x801B0000, f"sfa2_ex overflowed 0x801b0000: 0x{ex_end:08x}"
+    assert len(ex_bin) <= (stub_va - ex_src)
+    # Place payload at ex_src (inside zero BSS region on disc) and copy stub at stub_va
+    s_off = va2off(ex_src)
+    assert all(b == 0 for b in exe[s_off : s_off + len(ex_bin)])
+    exe[s_off : s_off + len(ex_bin)] = ex_bin
+    orig_pc0 = struct.unpack_from("<I", exe, 0x10)[0]
+    stub = build_ex.make_copy_stub(ex_src, ex_dst, len(ex_bin), ex_end, orig_pc0)
+    st_off = va2off(stub_va)
+    assert all(b == 0 for b in exe[st_off : st_off + len(stub)])
+    exe[st_off : st_off + len(stub)] = stub
+    struct.pack_into("<I", exe, 0x10, stub_va)
+    # Hook PutDispEnv caller at 0x8011955c -> jal ex_ach_putdispenv
+    assert r32(0x8011955C) == (0x0C000000 | ((0x8015863C & 0x0FFFFFFF) >> 2))
+    w32(0x8011955C, 0x0C000000 | ((ex_entry & 0x0FFFFFFF) >> 2))
+
+    print(f"[exe] Patched SLUS_002.58: DSM1 @ 0x{TILE_DEC_VA:08x}, P2 ovl @ 0x{P2_OVL_NEW:08x}, EX+Ach @ 0x{ex_dst:08x}!")
 
 
 def main():

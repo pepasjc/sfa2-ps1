@@ -207,35 +207,44 @@ def patch_exe_gold(exe: bytearray, dsm_code: bytes, lba_meta: dict[int, tuple[in
 
     # 8. Inject EX Options + Built-in Achievements module at 0x800f8000..0x800fb0ff
     #    (verified 100% untouched 16 KB gap between max P2 overlay end 0x800f6f58 and stage buffer 0x800fb100;
-    #    zero across boot, SELECT.PAC, SELECTA.PAC, and all battles; hooked at PutDispEnv caller 0x80119608)
+    # Place sfa2_gold_ex split across 100% untouched low RAM (0x8000c000 .text, 0x8000e600 .rodata/.bss)
+    # — zero collisions across boot, Title, Mode Select, Arcade/Char Select, and all battles!
     sys.path.insert(0, os.path.join(ROOT, "common", "ex_ach"))
     import build_ex
     nm = PATHS["mips"] + "nm.exe"
-    ex_dst = 0x800F8000
-    ex_src = 0x801AA400
-    stub_va = 0x801AC800
-    ex_bin, ex_entry, ex_end = build_ex.build_ex_ach(
+    text_va = 0x8000C000
+    data_va = 0x8000E600
+    tb, db, ex_entry, text_end, data_end = build_ex.build_ex_ach_split(
         GCC, LD, OBJCOPY, nm,
         os.path.join(ROOT, "common", "ex_ach"),
         os.path.join(ROOT, "asm", "sfa2_port.c"),
-        ex_dst, os.path.join(ROOT, "work"), extra_defs=["GOLD"], tag="sfa2_gold_ex",
+        text_va, data_va, os.path.join(ROOT, "work"), extra_defs=["GOLD"], tag="sfa2_gold_ex",
     )
-    assert ex_end <= 0x800FB100, f"sfa2_gold_ex overflowed 0x800fb100: 0x{ex_end:08x}"
-    assert len(ex_bin) <= (stub_va - ex_src)
-    s_off = va2off(ex_src)
-    assert all(b == 0 for b in exe[s_off : s_off + len(ex_bin)])
-    exe[s_off : s_off + len(ex_bin)] = ex_bin
+    assert text_end <= 0x8000DFEC, f"sfa2_gold_ex .text overflowed 0x8000dfec: 0x{text_end:08x}"
+    assert data_end <= 0x8000FFF0, f"sfa2_gold_ex .data/.bss overflowed 0x8000fff0: 0x{data_end:08x}"
+    t_src = 0x801AA400
+    d_src = (t_src + len(tb) + 3) & ~3
+    stub1_va = 0x801AC800
+    stub2_va = 0x801AC880
+    assert d_src + len(db) <= stub1_va, f"sfa2_gold_ex staging overflow: 0x{d_src+len(db):08x}"
+    for src, blob in ((t_src, tb), (d_src, db)):
+        off = va2off(src)
+        assert all(b == 0 for b in exe[off : off + len(blob)])
+        exe[off : off + len(blob)] = blob
     orig_pc0 = struct.unpack_from("<I", exe, 0x10)[0]
-    stub = build_ex.make_copy_stub(ex_src, ex_dst, len(ex_bin), ex_end, orig_pc0)
-    st_off = va2off(stub_va)
-    assert all(b == 0 for b in exe[st_off : st_off + len(stub)])
-    exe[st_off : st_off + len(stub)] = stub
-    struct.pack_into("<I", exe, 0x10, stub_va)
+    stub2 = build_ex.make_copy_stub(d_src, data_va, len(db), data_end, orig_pc0)
+    stub1 = build_ex.make_copy_stub(t_src, text_va, len(tb), text_end, stub2_va)
+    assert len(stub1) <= (stub2_va - stub1_va)
+    for sva, st in ((stub1_va, stub1), (stub2_va, stub2)):
+        off = va2off(sva)
+        assert all(b == 0 for b in exe[off : off + len(st)])
+        exe[off : off + len(st)] = st
+    struct.pack_into("<I", exe, 0x10, stub1_va)
     # Hook PutDispEnv caller at 0x80119608 -> jal ex_ach_putdispenv
     assert r32(0x80119608) == (0x0C000000 | ((0x80159228 & 0x0FFFFFFF) >> 2))
     w32(0x80119608, 0x0C000000 | ((ex_entry & 0x0FFFFFFF) >> 2))
 
-    print(f"[exe] Patched SLUS_005.84: DSM1 @ 0x{TILE_DEC_VA:08x}, P2 ovl @ 0x{P2_OVL_NEW:08x}, EX+Ach @ 0x{ex_dst:08x}!")
+    print(f"[exe] Patched SLUS_005.84: DSM1 @ 0x{TILE_DEC_VA:08x}, P2 ovl @ 0x{P2_OVL_NEW:08x}, EX+Ach @ 0x{text_va:08x}/0x{data_va:08x}!")
 
 
 def main():

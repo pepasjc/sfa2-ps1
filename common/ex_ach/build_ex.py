@@ -137,10 +137,11 @@ SECTIONS {{
 
 
 def make_copy_stub(src_va: int, dst_va: int, img_len: int, bss_end_va: int, orig_pc0: int) -> bytes:
-    """Emit a tiny 18-instruction MIPS R3000 boot stub:
-    1) Copy [src_va .. src_va + aligned_img_len) -> dst_va
+    """Emit a tiny MIPS R3000 boot stub:
+    1) Copy [src_va .. src_va + aligned_img_len) -> dst_va (clearing src back to 0)
     2) Zero [dst_va + aligned_img_len .. aligned_bss_end)
-    3) Jump to orig_pc0
+    3) Call PS1 BIOS FlushCache() (A(44h)) for real-PS1 I-cache coherency
+    4) Jump to orig_pc0
     """
     import struct
     n_img = (img_len + 3) & ~3
@@ -178,6 +179,13 @@ def make_copy_stub(src_va: int, dst_va: int, img_len: int, bss_end_va: int, orig
             0x152B0000 | ((-3) & 0xFFFF), # bne $t1, $t3, zero_loop
             0x00000000,            # nop
         ]
+    # Call PS1 BIOS FlushCache() = A(44h) before jumping to orig_pc0 (real-PS1 I-cache safety)
+    ins += [
+        0x3C0A8000,                # lui   $t2, 0x8000
+        0x354A00A0,                # ori   $t2, $t2, 0x00A0
+        0x0140F809,                # jalr  $t2
+        0x24090044,                # addiu $t1, $zero, 0x44 (delay slot)
+    ]
     # j orig_pc0; nop
     ins += [
         0x08000000 | ((orig_pc0 & 0x0FFFFFFF) >> 2),

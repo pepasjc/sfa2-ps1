@@ -30,21 +30,27 @@ typedef struct {
 #define HUMAN_MASK_ADDR 0x8018F6CFu  /* 0=Attract/Demo, 1=P1, 2=P2, 3=P1+P2 */
 
 /* MODE SELECT overlay (0x801B2000..0x801DC600) */
-#define MENU_UP_WRAP_VA 0x801B3918u  /* stock: 0x24020005 (li v0, 5) -> 7 */
-#define MENU_UP_STOCK   0x24020005u
-#define MENU_UP_PATCH   0x24020007u
-#define MENU_DN_WRAP_VA 0x801B3960u  /* stock: 0x28420006 (slti v0, v0, 6) -> 8 */
-#define MENU_DN_STOCK   0x28420006u
-#define MENU_DN_PATCH   0x28420008u
-#define MENU_TBL4A_VA   0x801C83A0u  /* stock: 0x801B38B4 */
-#define MENU_ORIG_FN    0x801B38B4u
-#define MENU_DRAW_FN    0x801B9BF0u
-#define MENU_TEXT_FN    0x801510B8u
-#define MENU_STATE_PTR  0x8018F324u  /* *(u32*) + 0x4A = st4a */
-#define MENU_EX_IDX     6u
-#define MENU_ACH_IDX    7u
-#define MENU_EX_Y       0xA8
-#define MENU_ACH_Y      0xBC
+#define MENU_UP_WRAP_VA       0x801B3918u  /* stock: 0x24020005 (li v0, 5) -> 7 */
+#define MENU_UP_STOCK         0x24020005u
+#define MENU_UP_PATCH         0x24020007u
+#define MENU_DN_WRAP_VA       0x801B3960u  /* stock: 0x28420006 (slti v0, v0, 6) -> 8 */
+#define MENU_DN_STOCK         0x28420006u
+#define MENU_DN_PATCH         0x28420008u
+#define MENU_DRAW_CALL_VA     0x801B3A54u  /* stock: jal 0x801B9BF0 -> nop (drawn with mapped cursor) */
+#define MENU_DRAW_CALL_STOCK  0x0C06E6FCu
+#define MENU_TBL4A_VA         0x801C83A0u  /* stock: 0x801B38B4 */
+#define MENU_ORIG_FN          0x801B38B4u
+#define MENU_TBL4A2_VA        0x801C83A4u  /* stock: 0x801B3A74 */
+#define MENU_ORIG_FN2         0x801B3A74u
+#define MENU_DISPATCH_TBL     0x801C83B0u
+#define MENU_DRAW_FN          0x801B9BF0u
+#define MENU_TEXT_FN          0x801510B8u
+#define MENU_STATE_PTR        0x8018F324u  /* *(u32*) + 0x4A = st4a */
+#define MENU_ACH_IDX          4u           /* 0..3 native, 4=ACH, 5=EX, 6=OPTION(4), 7=BACKUP(5) */
+#define MENU_EX_IDX           5u
+#define MENU_OPT_IDX          6u
+#define MENU_ACH_Y            0x7C
+#define MENU_EX_Y             0x90
 
 const char port_game_title[] = "SFA2 GOLD RESTORED";
 const char port_card_file[]  = "bu00:BASLUS-00584ACH";
@@ -61,21 +67,27 @@ const char port_card_file[]  = "bu00:BASLUS-00584ACH";
 #define HUMAN_MASK_ADDR 0x801902F3u  /* 0=Attract/Demo, 1=P1, 2=P2, 3=P1+P2 */
 
 /* MODE SELECT overlay (0x800DF000..0x800F9000) */
-#define MENU_UP_WRAP_VA 0x800DFD88u  /* stock: 0x34020004 (li v0, 4) -> 6 */
-#define MENU_UP_STOCK   0x34020004u
-#define MENU_UP_PATCH   0x34020006u
-#define MENU_DN_WRAP_VA 0x800DFDD0u  /* stock: 0x28420005 (slti v0, v0, 5) -> 7 */
-#define MENU_DN_STOCK   0x28420005u
-#define MENU_DN_PATCH   0x28420007u
-#define MENU_TBL4A_VA   0x800E83D8u  /* stock: 0x800DFD24 */
-#define MENU_ORIG_FN    0x800DFD24u
-#define MENU_DRAW_FN    0x800E07BCu
-#define MENU_TEXT_FN    0x80151AA0u
-#define MENU_STATE_PTR  0x8018F774u  /* *(u32*) + 0x4A = st4a */
-#define MENU_EX_IDX     5u
-#define MENU_ACH_IDX    6u
-#define MENU_EX_Y       0xAC
-#define MENU_ACH_Y      0xC4
+#define MENU_UP_WRAP_VA       0x800DFD88u  /* stock: 0x34020004 (li v0, 4) -> 6 */
+#define MENU_UP_STOCK         0x34020004u
+#define MENU_UP_PATCH         0x34020006u
+#define MENU_DN_WRAP_VA       0x800DFDD0u  /* stock: 0x28420005 (slti v0, v0, 5) -> 7 */
+#define MENU_DN_STOCK         0x28420005u
+#define MENU_DN_PATCH         0x28420007u
+#define MENU_DRAW_CALL_VA     0x800DFEC4u  /* stock: jal 0x800E07BC -> nop (drawn with mapped cursor) */
+#define MENU_DRAW_CALL_STOCK  0x0C0381EFu
+#define MENU_TBL4A_VA         0x800E83D8u  /* stock: 0x800DFD24 */
+#define MENU_ORIG_FN          0x800DFD24u
+#define MENU_TBL4A2_VA        0x800E83DCu  /* stock: 0x800DFEE4 */
+#define MENU_ORIG_FN2         0x800DFEE4u
+#define MENU_DISPATCH_TBL     0x800E83E8u
+#define MENU_DRAW_FN          0x800E07BCu
+#define MENU_TEXT_FN          0x80151AA0u
+#define MENU_STATE_PTR        0x8018F774u  /* *(u32*) + 0x4A = st4a */
+#define MENU_ACH_IDX          3u           /* 0..2 native, 3=ACH, 4=EX, 5=OPTION(3), 6=BACKUP(4) */
+#define MENU_EX_IDX           4u
+#define MENU_OPT_IDX          5u
+#define MENU_ACH_Y            0x74
+#define MENU_EX_Y             0x8A
 
 const char port_game_title[] = "SFA2 RESTORED";
 const char port_card_file[]  = "bu00:BASLUS-00258ACH";
@@ -127,16 +139,13 @@ static void psx_flush_cache(void) {
     );
 }
 
-static void draw_extra_menu_items(uint8_t cur) {
-    s_txt_ex.pad0  = 0u;
-    s_txt_ex.x     = 0x68;
-    s_txt_ex.y     = MENU_EX_Y;
-    s_txt_ex.cw    = 0x10;
-    s_txt_ex.ch    = 0x10;
-    s_txt_ex.flag  = 0x02;
-    s_txt_ex.clut  = (cur == MENU_EX_IDX) ? 0x10u : 0x1Au;
-    s_txt_ex.text  = s_str_ex;
+static int map_to_native(uint8_t cur) {
+    if (cur < MENU_ACH_IDX) return (int)cur;
+    if (cur == MENU_ACH_IDX || cur == MENU_EX_IDX) return -1;
+    return (int)(cur - 2u);
+}
 
+static void draw_extra_menu_items(uint8_t cur) {
     s_txt_ach.pad0 = 0u;
     s_txt_ach.x    = 0x58;
     s_txt_ach.y    = MENU_ACH_Y;
@@ -146,27 +155,58 @@ static void draw_extra_menu_items(uint8_t cur) {
     s_txt_ach.clut = (cur == MENU_ACH_IDX) ? 0x10u : 0x1Au;
     s_txt_ach.text = s_str_ach;
 
-    ((void (*)(sfa2_text_t *))MENU_TEXT_FN)(&s_txt_ex);
+    s_txt_ex.pad0  = 0u;
+    s_txt_ex.x     = 0x68;
+    s_txt_ex.y     = MENU_EX_Y;
+    s_txt_ex.cw    = 0x10;
+    s_txt_ex.ch    = 0x10;
+    s_txt_ex.flag  = 0x02;
+    s_txt_ex.clut  = (cur == MENU_EX_IDX) ? 0x10u : 0x1Au;
+    s_txt_ex.text  = s_str_ex;
+
     ((void (*)(sfa2_text_t *))MENU_TEXT_FN)(&s_txt_ach);
+    ((void (*)(sfa2_text_t *))MENU_TEXT_FN)(&s_txt_ex);
+}
+
+static void draw_all_menu_items(uint8_t cur) {
+    ((void (*)(int))MENU_DRAW_FN)(map_to_native(cur));
+    draw_extra_menu_items(cur);
+}
+
+static void sfa2_menu_dispatch_hook(void *a0, uint8_t *a1) {
+    uint8_t cur = a1[0];
+    uint8_t native_idx = (cur >= MENU_OPT_IDX) ? (uint8_t)(cur - 2u) : cur;
+    ((void (*)(void *, uint8_t *))U32(MENU_DISPATCH_TBL + (uint32_t)native_idx * 4u))(a0, a1);
 }
 
 static void sfa2_menu_hook(void *a0, uint8_t *a1) {
 #ifdef GOLD
-    /* Enforce clean vertical layout for all 8 MODE SELECT rows every frame */
+    /* Enforce clean vertical layout for all 8 MODE SELECT rows every frame:
+     * ARCADE / VERSUS / SURVIVAL / AKUMA / ACHIEVEMENTS / EX OPTIONS / OPTION / BACKUP
+     */
     *(volatile int16_t *)(0x801C8CDCu + 6u) = 0x0E; /* MODE SELECT */
     *(volatile int16_t *)(0x801C8CECu + 6u) = 0x28; /* ARCADE MODE */
     *(volatile int16_t *)(0x801C8CFCu + 6u) = 0x3C; /* VERSUS MODE */
     *(volatile int16_t *)(0x801C8D0Cu + 6u) = 0x50; /* SURVIVAL MODE */
     *(volatile int16_t *)(0x801C8D1Cu + 6u) = 0x64; /* AKUMA MODE */
-    *(volatile int16_t *)(0x801C8D2Cu + 6u) = 0x7C; /* OPTION */
-    *(volatile int16_t *)(0x801C8D3Cu + 6u) = 0x90; /* BACKUP */
+    *(volatile int16_t *)(0x801C8D2Cu + 6u) = 0xA4; /* OPTION */
+    *(volatile int16_t *)(0x801C8D3Cu + 6u) = 0xB8; /* BACKUP */
+#else
+    /* Enforce clean vertical layout for all 7 MODE SELECT rows every frame:
+     * ARCADE / VERSUS / TRAINING / ACHIEVEMENTS / EX OPTIONS / OPTION / BACKUP
+     */
+    *(volatile int16_t *)(0x800E8464u + 6u) = 0x10; /* MODE SELECT */
+    *(volatile int16_t *)(0x800E8474u + 6u) = 0x2E; /* ARCADE MODE */
+    *(volatile int16_t *)(0x800E8484u + 6u) = 0x44; /* VERSUS MODE */
+    *(volatile int16_t *)(0x800E8494u + 6u) = 0x5A; /* TRAINING MODE */
+    *(volatile int16_t *)(0x800E84A4u + 6u) = 0xA0; /* OPTION */
+    *(volatile int16_t *)(0x800E84B4u + 6u) = 0xB6; /* BACKUP */
 #endif
     uint8_t open = ex_ach_is_open();
     if (open) {
         s_was_open = 1u;
         /* Keep the MODE SELECT menu drawn cleanly behind the overlay, but ignore game menu inputs */
-        ((void (*)(int))MENU_DRAW_FN)((int)a1[0]);
-        draw_extra_menu_items(a1[0]);
+        draw_all_menu_items(a1[0]);
         return;
     }
     if (s_was_open) {
@@ -175,8 +215,7 @@ static void sfa2_menu_hook(void *a0, uint8_t *a1) {
     }
     if (s_menu_cool > 0u) {
         s_menu_cool--;
-        ((void (*)(int))MENU_DRAW_FN)((int)a1[0]);
-        draw_extra_menu_items(a1[0]);
+        draw_all_menu_items(a1[0]);
         return;
     }
 
@@ -186,28 +225,27 @@ static void sfa2_menu_hook(void *a0, uint8_t *a1) {
     ((void (*)(void *, uint8_t *))MENU_ORIG_FN)(a0, a1);
 
     uint8_t cur = a1[0];
-    if (prev_st == 1u && U16(st_base + 0x4Au) == 2u && cur >= MENU_EX_IDX) {
-        /* User confirmed EX OPTIONS or ACHIEVEMENTS: stay on MODE SELECT and open overlay */
+    if (prev_st == 1u && U16(st_base + 0x4Au) == 2u && (cur == MENU_ACH_IDX || cur == MENU_EX_IDX)) {
+        /* User confirmed ACHIEVEMENTS or EX OPTIONS: stay on MODE SELECT and open overlay */
         U16(st_base + 0x4Au) = 1u;
         ex_ach_open((cur == MENU_EX_IDX) ? 1u : 2u);
         s_was_open = 1u;
     }
 
-    draw_extra_menu_items(cur);
+    draw_all_menu_items(cur);
 }
 
 static void menu_ovl_check(void) {
     if (U32(MENU_UP_WRAP_VA) == MENU_UP_STOCK &&
         U32(MENU_DN_WRAP_VA) == MENU_DN_STOCK &&
-        U32(MENU_TBL4A_VA) == MENU_ORIG_FN) {
-        U32(MENU_UP_WRAP_VA) = MENU_UP_PATCH;
-        U32(MENU_DN_WRAP_VA) = MENU_DN_PATCH;
-        U32(MENU_TBL4A_VA)   = (uint32_t)sfa2_menu_hook;
-#ifndef GOLD
-        /* Shift OPTION & BACKUP up slightly so EX OPTIONS & ACHIEVEMENTS fit cleanly below BACKUP */
-        *(volatile int16_t *)(0x800E84A4u + 6u) = 0x7C;
-        *(volatile int16_t *)(0x800E84B4u + 6u) = 0x94;
-#endif
+        U32(MENU_DRAW_CALL_VA) == MENU_DRAW_CALL_STOCK &&
+        U32(MENU_TBL4A_VA) == MENU_ORIG_FN &&
+        U32(MENU_TBL4A2_VA) == MENU_ORIG_FN2) {
+        U32(MENU_UP_WRAP_VA)   = MENU_UP_PATCH;
+        U32(MENU_DN_WRAP_VA)   = MENU_DN_PATCH;
+        U32(MENU_DRAW_CALL_VA) = 0x00000000u; /* nop: draw_all_menu_items handles mapped highlight */
+        U32(MENU_TBL4A_VA)     = (uint32_t)sfa2_menu_hook;
+        U32(MENU_TBL4A2_VA)    = (uint32_t)sfa2_menu_dispatch_hook;
         psx_flush_cache();
     }
 }

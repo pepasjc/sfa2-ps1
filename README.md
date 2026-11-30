@@ -1,0 +1,40 @@
+# Street Fighter Alpha 2 (PS1) — Full Frame Restoration & Fast-Load Patch
+
+Restores **+5,296 full arcade animation tiles** on a **stock 2 MB PlayStation 1 console** (`SLUS_002.58`, USA) while **reducing CD-ROM battle load times** and maintaining **full 60 FPS** — with **zero arcade ROMs required**.
+
+## What Was Restored
+
+On PlayStation 1, Capcom shipped full-frame mirror-match character packs (`PL15.PAC` Sakura, `PL16.PAC` Zangief, `PL17.PAC` Gen) that only loaded during mirror matches because the stock sprite compression and 96 KB P2 overlay slot (`0x801c8000`) couldn't fit two full characters in 2 MB RAM.
+
+This patch unlocks all three full characters in **every matchup (both P1 and P2)**:
+
+| Character | Stock PS1 Tiles | Restored Tiles | Restored Gain | `.PAC` Disc Size (Stock → Restored) |
+| --- | ---: | ---: | ---: | ---: |
+| **Sakura** (`PL0D`/`PL0DX` ← `PL15`) | 6,288 | **6,736** | **+448 tiles** | 747,520 → 569,344 B (**-23.8%**) |
+| **Zangief** (`PL10`/`PL10X` ← `PL16`) | 6,672 | **9,648** | **+2,976 tiles** | 815,104 → 681,984 B (**-16.3%**) |
+| **Gen** (`PL11`/`PL11X`/`PL13`/`PL13X` ← `PL17`) | 6,000 | **7,872** | **+1,872 tiles** | 763,904 → 628,736 B (**-17.7%**) |
+| **All 24 Character Sprite Banks (`PL00..PL17`)** | — | — | **DSM1 Codec** | 9,345,704 → 5,069,712 B (**-45.8%**) |
+
+## Technical Highlights
+
+1. **In-Place `DSM1` Sprite Decoder + Word-Level H/V Flip ([asm/sfa2_dsm.S](asm/sfa2_dsm.S))**:
+   - Replaces SFA2's 2,524-byte stock tile decoder at `0x8011df48` with a 1,480-byte R3000 MIPS decoder using a zero-collision scratchpad row ring (`0x1f8003f0`).
+   - Checks the `"DSM1"` magic header and seamlessly falls back to a compact stock-format decoder (Mode 0 raw, Mode 1 halfword LZ, Mode 2 64-bit zero-mask) for stage/misc sprite banks (`0x800fb100`).
+2. **2 MB RAM Re-Architecture ([tools/build_sfa2.py](tools/build_sfa2.py))**:
+   - Compressing all 24 character sprite banks with `DSM1` (-45.8%) shrinks the worst-case two-fighter sprite footprint from ~1.30 MB down to **649 KB** (`0x80010000..0x800d0000`, 119 KB spare).
+   - Relocates the P2 character overlay slot from `0x801c8000` (96 KB) to `0x800d0000` (172 KB, `0x800d0000..0x800fb100`), giving both P1 (`0x801b0000`) and P2 (`0x800d0000`) full 128 KB+ overlay slots without touching the 120 KB stage buffer at `0x800fb100`.
+   - Relocates all P2 overlays (`PL00X..PL14X`, plus full `PL15`/`PL16`/`PL17`) with an exact `.text`-bounded MIPS relocator (0-byte diff verified on `PL00..PL10 → PL00X..PL10X`), updates all 6 P1/P2 overlay pointer tables (`T0..T5`), Gen's Mantis↔Crane stance switch (`0x80132088`/`0x80132098`), and NOPs `PL15`'s hardcoded P2 `0x80010000` sprite-base store (`+0x3c`).
+3. **Verified Performance (Beetle PSX, Stock 2 MB Hardware)**:
+   - **Sakura vs Zangief**: Stock `13.50s` → Restored **`12.75s` (-0.75s faster even with +3,424 extra tiles!)**, **60 FPS** (`296/300` unique combat frames, exact parity with stock).
+   - **Zangief vs Gen**: Stock `14.00s` → Restored **`12.33s` (-1.67s faster)**, full 60 FPS.
+   - Visually verified pixel-perfect across `Zangief vs Gen`, `Sakura vs Zangief`, `Gen vs Sakura`, `Sakura vs Ken`, `Ryu vs Zangief`, `Ryu vs Sakura`, and `Zangief vs Zangief` mirror matches.
+
+## Building
+
+No copyrighted game files are included in this repository. Supply your own legally dumped USA `SLUS_002.58` disc image (`disc/sfa2.bin` + `disc/sfa2.cue`) and configure `local_paths.json` with your `mipsel-none-elf-` toolchain path:
+
+```bash
+python tools/build_sfa2.py
+```
+
+The patched disc image is written to `build/sfa2_restored.bin` + `build/sfa2_restored.cue`.

@@ -1,0 +1,14 @@
+{
+ "gold.exe_sha1": "282577675b4932b926e99f71bf569c7ce9d24b55",
+ "gold.game_snd_sha1": "ff2c860dd5a6de52a059beb5280ecad66d362132",
+ "gold.selecta_sha1": "3a2c659519944d240851259187a6dc7016381f3c",
+ "image.gold_2mb_cammy_select": "f5b6f2e3",
+ "image.gold_2mb_modesel": "c4eff25c",
+ "image.gold_8mb_cammy_select": "584b9289",
+ "image.gold_8mb_modesel": "c485c4f1",
+ "image.sfa2_2mb_modesel": "fe77dff8",
+ "image.sfa2_8mb_modesel": "fe1de955",
+ "sfa2.exe_sha1": "f0c0a383acf78e965117b8c5e4c958470f92982e",
+ "sfa2.game_snd_sha1": "7cbec090c6de66e5daee66b75e58ddc176d6b4ab",
+ "sfa2.pl10_sha1": "450a3addf4b83b305356e17e77dd164fafc9ebd9"
+}

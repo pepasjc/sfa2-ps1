@@ -20,23 +20,12 @@
 #define EX_NUM_ROWS 6u         /* ARCADE FRAMES, HIDDEN CHARS, INF SUPER, POPUPS, FPS, EXIT */
 #endif
 
-/* Persistent option state (zero-initialized in BSS; initialized on first frame) */
-static uint8_t  g_init;
-static uint8_t  g_opt_arcframes; /* 1 = ON (default), 0 = OFF */
-static uint8_t  g_opt_balance;   /* 0 = GOLD (default), 1 = SFA2 (Gold only) */
-static uint8_t  g_opt_hidden;    /* 1 = ON (default), 0 = OFF */
-static uint8_t  g_opt_infsuper;  /* 0 = OFF (default), 1 = ON (suspends achievements) */
-static uint8_t  g_opt_popups;    /* 1 = ON (default), 0 = OFF */
-static uint8_t  g_opt_fps;       /* 0 = OFF (default), 1 = ON */
-
-/* Overlay UI state: 0 = closed, 1 = EX OPTIONS, 2 = ACHIEVEMENTS */
-static uint8_t  g_ui_mode;
-static uint8_t  g_ui_ret;
-static uint8_t  g_ex_sel;
-static uint8_t  g_ach_sel;
-static uint8_t  g_ach_scroll;
-static uint16_t g_pad_prev;
-static uint8_t  g_rep_cnt;
+/* Persistent option + UI state (single struct for compact MIPS addressing) */
+static uint8_t        g_init;
+static ex_ach_state_t g_st;
+static uint8_t        g_ui_ret;
+static uint16_t       g_pad_prev;
+static uint8_t        g_rep_cnt;
 
 /* Achievements unlock bitmask + popup queue */
 static uint8_t  g_ach_bits[(MAX_ACHS + 7u) / 8u];
@@ -60,7 +49,7 @@ void ex_ach_unlock(uint8_t idx) {
     if (idx >= port_ach_count || idx >= MAX_ACHS) return;
     if (ex_ach_is_unlocked(idx)) return;
     g_ach_bits[idx >> 3] |= (uint8_t)(1u << (idx & 7u));
-    if (g_opt_popups) {
+    if (g_st.opt_popups) {
         uint8_t next = (uint8_t)((g_pop_tail + 1u) % POP_QSIZE);
         if (next != g_pop_head) {
             g_pop_q[g_pop_tail] = idx;
@@ -70,29 +59,22 @@ void ex_ach_unlock(uint8_t idx) {
 }
 
 void ex_ach_open(uint8_t mode) {
-    g_ui_mode = mode;
+    g_st.ui_mode = mode;
     g_ui_ret = 0u;
     g_pad_prev = 0xFFFFu;
     g_rep_cnt = 0u;
-    if (mode == 1u) g_ex_sel = 0u;
-    if (mode == 2u) { g_ach_sel = 0u; g_ach_scroll = 0u; }
+    if (mode == 1u) g_st.ex_sel = 0u;
+    if (mode == 2u) { g_st.ach_sel = 0u; g_st.ach_scroll = 0u; }
 }
 
 uint8_t ex_ach_is_open(void) {
-    return g_ui_mode;
+    return g_st.ui_mode;
 }
 
 void ex_ach_get_state(ex_ach_state_t *out) {
-    out->ui_mode       = g_ui_mode;
-    out->ex_sel        = g_ex_sel;
-    out->ach_sel       = g_ach_sel;
-    out->ach_scroll    = g_ach_scroll;
-    out->opt_arcframes = g_opt_arcframes;
-    out->opt_balance   = g_opt_balance;
-    out->opt_hidden    = g_opt_hidden;
-    out->opt_infsuper  = g_opt_infsuper;
-    out->opt_popups    = g_opt_popups;
-    out->opt_fps       = g_opt_fps;
+    const uint8_t *s = (const uint8_t *)&g_st;
+    uint8_t *d = (uint8_t *)out;
+    for (uint32_t i = 0u; i < sizeof(g_st); i++) d[i] = s[i];
 }
 
 void ex_ach_get_totals(uint32_t *out_cnt, uint32_t *out_pts, uint32_t *out_max_pts) {
@@ -111,7 +93,7 @@ void ex_ach_get_totals(uint32_t *out_cnt, uint32_t *out_pts, uint32_t *out_max_p
 
 static void handle_ui_input(uint16_t pad, uint16_t nw) {
     /* EX Options & Achievements are accessed exclusively from the Main Menu (no mid-battle overlay). */
-    if (g_ui_mode == 0u) return;
+    if (g_st.ui_mode == 0u) return;
 
     /* Simple directional auto-repeat */
     uint16_t dir = pad & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT);
@@ -125,63 +107,59 @@ static void handle_ui_input(uint16_t pad, uint16_t nw) {
         g_rep_cnt = 0u;
     }
 
-    if (g_ui_mode == 1u) {
+    if (g_st.ui_mode == 1u) {
         if (act & PAD_UP) {
-            g_ex_sel = (g_ex_sel == 0u) ? (uint8_t)(EX_NUM_ROWS - 1u) : (uint8_t)(g_ex_sel - 1u);
+            g_st.ex_sel = (g_st.ex_sel == 0u) ? (uint8_t)(EX_NUM_ROWS - 1u) : (uint8_t)(g_st.ex_sel - 1u);
             port_play_sfx(SFX_MOVE);
         }
         if (act & PAD_DOWN) {
-            g_ex_sel = (g_ex_sel + 1u >= EX_NUM_ROWS) ? 0u : (uint8_t)(g_ex_sel + 1u);
+            g_st.ex_sel = (g_st.ex_sel + 1u >= EX_NUM_ROWS) ? 0u : (uint8_t)(g_st.ex_sel + 1u);
             port_play_sfx(SFX_MOVE);
         }
         if (nw & (PAD_TRI | PAD_START)) {
-            g_ui_mode = 0u;
+            g_st.ui_mode = 0u;
             port_play_sfx(SFX_OK);
             return;
         }
         if (nw & (PAD_LEFT | PAD_RIGHT | PAD_CROSS | PAD_CIR)) {
-            uint8_t row = g_ex_sel;
+            uint8_t row = g_st.ex_sel;
+            if (row >= EX_NUM_ROWS - 1u) {
+                g_st.ui_mode = 0u;
+                port_play_sfx(SFX_OK);
+            } else {
 #ifdef GOLD
-            if (row == 0u)      { g_opt_arcframes ^= 1u; port_play_sfx(SFX_TOGGLE); }
-            else if (row == 1u) { g_opt_balance   ^= 1u; port_play_sfx(SFX_TOGGLE); }
-            else if (row == 2u) { g_opt_hidden    ^= 1u; port_play_sfx(SFX_TOGGLE); }
-            else if (row == 3u) { g_opt_infsuper  ^= 1u; port_play_sfx(SFX_TOGGLE); }
-            else if (row == 4u) { g_opt_popups    ^= 1u; port_play_sfx(SFX_TOGGLE); }
-            else if (row == 5u) { g_opt_fps       ^= 1u; port_play_sfx(SFX_TOGGLE); }
-            else                { g_ui_mode = 0u;        port_play_sfx(SFX_OK);     }
+                uint8_t off = row;
 #else
-            if (row == 0u)      { g_opt_arcframes ^= 1u; port_play_sfx(SFX_TOGGLE); }
-            else if (row == 1u) { g_opt_hidden    ^= 1u; port_play_sfx(SFX_TOGGLE); }
-            else if (row == 2u) { g_opt_infsuper  ^= 1u; port_play_sfx(SFX_TOGGLE); }
-            else if (row == 3u) { g_opt_popups    ^= 1u; port_play_sfx(SFX_TOGGLE); }
-            else if (row == 4u) { g_opt_fps       ^= 1u; port_play_sfx(SFX_TOGGLE); }
-            else                { g_ui_mode = 0u;        port_play_sfx(SFX_OK);     }
+                uint8_t off = (row >= 1u) ? (uint8_t)(row + 1u) : row;
 #endif
+                (&g_st.opt_arcframes)[off] ^= 1u;
+                port_play_sfx(SFX_TOGGLE);
+            }
         }
-    } else if (g_ui_mode == 2u) {
+    } else if (g_st.ui_mode == 2u) {
         if (nw & (PAD_TRI | PAD_CIR | PAD_START)) {
-            g_ui_mode = g_ui_ret;
+            g_st.ui_mode = g_ui_ret;
             port_play_sfx(SFX_OK);
             return;
         }
         if (port_ach_count == 0u) return;
-        uint8_t prev_sel = g_ach_sel;
+        uint8_t prev_sel = g_st.ach_sel;
         if (act & PAD_UP) {
-            g_ach_sel = (g_ach_sel == 0u) ? (uint8_t)(port_ach_count - 1u) : (uint8_t)(g_ach_sel - 1u);
+            g_st.ach_sel = (g_st.ach_sel == 0u) ? (uint8_t)(port_ach_count - 1u) : (uint8_t)(g_st.ach_sel - 1u);
         }
         if (act & PAD_DOWN) {
-            g_ach_sel = (uint8_t)((g_ach_sel + 1u) % port_ach_count);
+            g_st.ach_sel = (uint8_t)((g_st.ach_sel + 1u) % port_ach_count);
         }
         if (act & PAD_LEFT) {
-            g_ach_sel = (g_ach_sel >= 8u) ? (uint8_t)(g_ach_sel - 8u) : 0u;
+            g_st.ach_sel = (g_st.ach_sel >= 8u) ? (uint8_t)(g_st.ach_sel - 8u) : 0u;
         }
         if (act & PAD_RIGHT) {
-            g_ach_sel = (uint8_t)(g_ach_sel + 8u);
-            if (g_ach_sel >= port_ach_count) g_ach_sel = (uint8_t)(port_ach_count - 1u);
+            g_st.ach_sel = (uint8_t)(g_st.ach_sel + 8u);
+            if (g_st.ach_sel >= port_ach_count) g_st.ach_sel = (uint8_t)(port_ach_count - 1u);
         }
-        if (g_ach_sel != prev_sel) port_play_sfx(SFX_MOVE);
-        if (g_ach_sel < g_ach_scroll) g_ach_scroll = g_ach_sel;
-        if (g_ach_sel >= g_ach_scroll + 8u) g_ach_scroll = (uint8_t)(g_ach_sel - 7u);
+        if (g_st.ach_sel != prev_sel) port_play_sfx(SFX_MOVE);
+        if (g_st.ach_sel < g_st.ach_scroll) g_st.ach_scroll = g_st.ach_sel;
+        if (g_st.ach_sel >= g_st.ach_scroll + 8u) g_st.ach_scroll = (uint8_t)(g_st.ach_sel - 7u);
     }
 }
 
@@ -201,12 +179,12 @@ static void tick_popup(void) {
 void ex_ach_putdispenv(psx_dispenv_t *env) {
     if (!g_init) {
         g_init = 1u;
-        g_opt_arcframes = 1u; /* Restored Arcade Frames ON by default */
-        g_opt_balance   = 0u; /* Gold default in Gold (toggle to SFA2!) */
-        g_opt_hidden    = 1u; /* Hidden characters unlocked by default */
-        g_opt_infsuper  = 0u;
-        g_opt_popups    = 1u;
-        g_opt_fps       = 0u;
+        g_st.opt_arcframes = 1u; /* Restored Arcade Frames ON by default */
+        g_st.opt_balance   = 0u; /* Gold default in Gold (toggle to SFA2!) */
+        g_st.opt_hidden    = 1u; /* Hidden characters unlocked by default */
+        g_st.opt_infsuper  = 0u;
+        g_st.opt_popups    = 1u;
+        g_st.opt_fps       = 0u;
         g_last_vb = port_vblank_count();
         g_fps_val = 60u;
     }
@@ -227,17 +205,13 @@ void ex_ach_putdispenv(psx_dispenv_t *env) {
     g_pad_prev = pad;
 
     /* Run per-game option application + hidden unlock + infinite super + achievements */
-    port_tick(g_opt_arcframes, g_opt_balance, g_opt_hidden, g_opt_infsuper,
-              (uint8_t)(g_opt_infsuper == 0u));
+    port_tick(g_st.opt_arcframes, g_st.opt_balance, g_st.opt_hidden, g_st.opt_infsuper,
+              (uint8_t)(g_st.opt_infsuper == 0u));
 
     /* Native zero-overhead rendering (zero DrawSync, zero GP0 PIO, zero FPS drop) */
-    if (g_ui_mode == 0u) {
-        if (g_opt_popups) tick_popup();
-        if (g_opt_fps)    port_draw_fps(g_fps_val);
-    } else if (g_ui_mode == 1u && !port_uses_native_menu()) {
-        ex_ach_state_t st;
-        ex_ach_get_state(&st);
-        port_draw_ex_menu(&st);
+    if (g_st.ui_mode == 0u) {
+        if (g_st.opt_popups) tick_popup();
+        if (g_st.opt_fps)    port_draw_fps(g_fps_val);
     }
 
     port_orig_putdispenv(env);

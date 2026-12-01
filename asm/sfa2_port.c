@@ -10,6 +10,8 @@
  *  - HIDDEN CHARS: ON / OFF native unlock + clean Character Select integration (zero overlays!)
  */
 #include "ex_ach.h"
+#define _GCC_STDINT_H
+#include "psx_ram8.h"
 
 #ifdef GOLD
 #include "gold_af_tables.h"
@@ -77,6 +79,11 @@ typedef struct {
 #define CD_DATA_CB_SET_FN     0x8015D824u
 #define CD_GET_SECTOR_FN      0x8015DC04u
 #define PAC_STATE_TBL         0x8017DDACu
+#define LBA_GAME_SND          219095u
+#define LBA_SELECT            244122u
+#define LBA_SELECTA           244471u
+#define LBA_CACHE_MIN         220818u
+#define LBA_CACHE_MAX         250318u
 
 const char port_game_title[] = "SFA2 GOLD RESTORED";
 const char port_card_file[]  = "bu00:BASLUS-00584ACH";
@@ -124,6 +131,11 @@ const char port_card_file[]  = "bu00:BASLUS-00584ACH";
 #define CD_DATA_CB_SET_FN     0x8015CB5Cu
 #define CD_GET_SECTOR_FN      0x8015CF88u
 #define PAC_STATE_TBL         0x8017EE18u
+#define LBA_GAME_SND          210286u
+#define LBA_SELECT            227251u
+#define LBA_SELECTA           227603u
+#define LBA_CACHE_MIN         211550u
+#define LBA_CACHE_MAX         233385u
 
 const char port_game_title[] = "SFA2 RESTORED";
 const char port_card_file[]  = "bu00:BASLUS-00258ACH";
@@ -320,14 +332,15 @@ static void psx_flush_cache(void) {
     );
 }
 
-/* ---------------- Non-Invasive 8 MB RAM Probe & 6 MB PAC Cache ---------------- */
+/* ---------------- Non-Invasive 8 MB RAM Probe, Pinned+Ring PAC Cache & Raw Tile Arena ---------------- */
 
 #define RAM8_HDR_VA     0x80200000u
 #define RAM8_ARENA_BASE 0x80201000u
-#define RAM8_ARENA_END  0x807E0000u /* 128 KB safety margin below 8 MB BIOS stack */
-#define RAM8_ARENA_SIZE (RAM8_ARENA_END - RAM8_ARENA_BASE) /* 6,287,360 B (~6 MB) */
+#define RAM8_ARENA_END  0x805B0000u /* 0x805B0000..0x807E0000 reserved for '8WAR' raw tile arena! */
+#define RAM8_ARENA_SIZE (RAM8_ARENA_END - RAM8_ARENA_BASE) /* 3,862,528 B (3.68 MB PAC cache) */
+#define RAM8_PIN1_OFF   0x00041000u /* 266,240 B pinned slot 0 for GAME_SND.PAC */
 #define RAM8_MAGIC      0x38414653u /* 'SFA8' */
-#define RAM8_MAX_SLOTS  64u
+#define RAM8_MAX_SLOTS  48u         /* slot 0=GAME_SND, slot 1=SELECT/SELECTA, 2..47=fighters/stages */
 
 typedef struct {
     uint32_t lba;       /* disc LBA (automatically distinguishes restored vs stock PACs!) */
@@ -341,15 +354,24 @@ typedef struct {
 } ram8_slot_t;
 
 typedef struct {
-    uint32_t    magic;
-    uint32_t    bump;
-    uint32_t    seq;
-    uint32_t    hits;
-    uint32_t    misses;
-    uint32_t    saved_secs;
-    uint32_t    cksum_fails;
-    uint32_t    pad;
-    ram8_slot_t slots[RAM8_MAX_SLOTS];
+    uint32_t    magic;         /* +0x00 */
+    uint32_t    bump;          /* +0x04 */
+    uint32_t    seq;           /* +0x08 */
+    uint32_t    hits;          /* +0x0C */
+    uint32_t    misses;        /* +0x10 */
+    uint32_t    saved_secs;    /* +0x14 */
+    uint32_t    cksum_fails;   /* +0x18 */
+    uint32_t    dyn_base;      /* +0x1C */
+    /* '8WAR' Raw Tile Arena metadata & telemetry (+0x20..+0x3F, read/written by asm/sfa2_dsm.S) */
+    uint32_t    raw_p1_tag;    /* +0x20 */
+    uint32_t    raw_p1_ntiles; /* +0x24 */
+    uint32_t    raw_p2_tag;    /* +0x28 */
+    uint32_t    raw_p2_ntiles; /* +0x2C */
+    uint32_t    raw_decodes;   /* +0x30 */
+    uint32_t    raw_reuses;    /* +0x34 */
+    uint32_t    raw_tile_hits; /* +0x38 */
+    uint32_t    raw_tiles_dec; /* +0x3C */
+    ram8_slot_t slots[RAM8_MAX_SLOTS]; /* +0x40..+0x63F */
 } ram8_hdr_t;
 
 /* Low-RAM state below 2 MB (zeroed at boot by copy stub) */
@@ -360,6 +382,8 @@ static volatile uint32_t s_ram8_probe_word;
 typedef struct {
     uint8_t         rec_active; /* 1 = capturing CD sectors from < 2 MB to upper RAM */
     uint8_t         rep_active; /* 1 = replaying cached PAC from upper RAM to < 2 MB */
+    uint8_t         pin_slot;   /* 0=GAME_SND, 1=SELECT/SELECTA, 0xFF=dynamic Zone B */
+    uint8_t         pad0;
     uint32_t        lba;
     uint32_t        size;
     uint32_t        nsub;
@@ -375,26 +399,8 @@ static ram8_rt_t s_r8;
 
 static uint8_t psx_has_8mb(void) {
     if (s_ram8_state != 0u) return (s_ram8_state == 2u) ? 1u : 0u;
-    *(volatile uint32_t *)0x1F801060u = 0x0B88u; /* BIOS RAM_SIZE 8 MB window */
-    /* 1. Read-only 32-word mirror check against static EXE code (writes NOTHING above 2 MB on real 2 MB consoles!) */
-    const volatile uint32_t *c_lo = (const volatile uint32_t *)STATIC_EXE_CODE_VA;
-    const volatile uint32_t *c_hi = (const volatile uint32_t *)(STATIC_EXE_CODE_VA + 0x200000u);
-    int i;
-    for (i = 0; i < 32 && c_lo[i] == c_hi[i]; i++) ;
-    if (i == 32) { s_ram8_state = 1u; return 0u; }
-    /* 2. Write/read-back at +2M, +4M, +6M of a safe word below 2 MB with BIOS ROM read to drain R3000A write buffer */
-    volatile uint32_t *lo = &s_ram8_probe_word;
-    uint32_t l = *lo, pat = ~l;
-    int ok = 1;
-    for (int k = 1; k < 4 && ok; k++) {
-        volatile uint32_t *hi = (volatile uint32_t *)((uint32_t)lo + (uint32_t)k * 0x200000u);
-        uint32_t keep = *hi;
-        *hi = pat;
-        (void)*(volatile uint32_t *)0xBFC00000u; /* drain write buffer on real PS1 */
-        if (*hi != pat || *lo != l) ok = 0;
-        *lo = l; *hi = keep;
-    }
-    s_ram8_state = ok ? 2u : 1u;
+    /* SFA2's PS-EXE loads at 0x80118900 (not 0x80010000), so probe static EXE code at STATIC_EXE_CODE_VA. */
+    s_ram8_state = psx_probe_8mb(&s_ram8_probe_word, STATIC_EXE_CODE_VA) ? 2u : 1u;
     return (s_ram8_state == 2u) ? 1u : 0u;
 }
 
@@ -422,7 +428,12 @@ static __attribute__((noinline)) ram8_hdr_t *ram8_get_hdr(void) {
         uint32_t *p = (uint32_t *)hdr;
         uint32_t n = sizeof(ram8_hdr_t) >> 2;
         while (n--) *p++ = 0u;
-        hdr->magic = RAM8_MAGIC;
+        hdr->magic    = RAM8_MAGIC;
+        hdr->dyn_base = RAM8_PIN1_OFF;
+        hdr->bump     = RAM8_PIN1_OFF;
+#ifdef DSM_RAM8_FLAG_VA
+        U32(DSM_RAM8_FLAG_VA) = 1u;
+#endif
         s_ram8_inited = 1u;
     }
     return hdr;
@@ -482,9 +493,15 @@ static void sfa2_pac_datacb_hook(uint8_t status, uint8_t *result) {
         uint32_t cap = r->words << 2;
         if (cap > 0u && cap <= r->cap) {
             ram8_hdr_t *hdr = ram8_get_hdr();
-            ram8_slot_t *pick = &hdr->slots[hdr->seq & (RAM8_MAX_SLOTS - 1u)];
-            for (uint32_t i = 0u; i < RAM8_MAX_SLOTS; i++) {
-                if (!hdr->slots[i].valid) { pick = &hdr->slots[i]; break; }
+            ram8_slot_t *pick;
+            if (r->pin_slot < 2u) {
+                pick = &hdr->slots[r->pin_slot];
+            } else {
+                pick = &hdr->slots[2u];
+                for (uint32_t i = 2u; i < RAM8_MAX_SLOTS; i++) {
+                    if (!hdr->slots[i].valid) { pick = &hdr->slots[i]; break; }
+                    if (hdr->slots[i].last_use < pick->last_use) pick = &hdr->slots[i];
+                }
             }
             pick->lba       = r->lba;
             pick->size      = r->size;
@@ -568,28 +585,48 @@ void sfa2_pac_issue_hook(uint8_t *cd_ctx) {
         break;
     }
 
-    /* 2. CACHE MISS: allocate space in 6 MB ring arena, evict overlapping slots, capture via real CD */
+    /* 2. CACHE MISS: skip one-time boot/ending PACs; pin GAME_SND + SELECT/SELECTA; ring-cache fighters/stages */
     hdr->misses++;
     uint32_t need_bytes = (fsize + 0x7FFu) & ~0x7FFu;
     void *cb = (void *)PAC_DATACB_FN;
-    if (need_bytes > 0u && need_bytes <= RAM8_ARENA_SIZE) {
-        if (hdr->bump + need_bytes > RAM8_ARENA_SIZE) hdr->bump = 0u;
-        uint32_t a0 = hdr->bump, a1 = a0 + need_bytes;
-        for (uint32_t i = 0u; i < RAM8_MAX_SLOTS; i++) {
-            ram8_slot_t *sl = &hdr->slots[i];
-            if (sl->valid && a0 < sl->offset + sl->cap_bytes && sl->offset < a1) sl->valid = 0u;
+    int cacheable = (lba == LBA_GAME_SND) || (lba >= LBA_CACHE_MIN && lba <= LBA_CACHE_MAX);
+    if (cacheable && need_bytes > 0u) {
+        uint32_t a0 = 0u, a1 = 0u;
+        uint8_t pin = 0xFFu;
+        if (lba == LBA_GAME_SND && need_bytes <= RAM8_PIN1_OFF) {
+            pin = 0u; a0 = 0u; a1 = need_bytes;
+            hdr->slots[0].valid = 0u;
+        } else if (lba == LBA_SELECT || lba == LBA_SELECTA) {
+            pin = 1u; a0 = RAM8_PIN1_OFF; a1 = a0 + need_bytes;
+            hdr->slots[1].valid = 0u;
+            if (a1 > hdr->dyn_base) {
+                hdr->dyn_base = a1;
+                if (hdr->bump < a1) hdr->bump = a1;
+            }
+        } else if (hdr->dyn_base + need_bytes <= RAM8_ARENA_SIZE) {
+            if (hdr->bump < hdr->dyn_base || hdr->bump + need_bytes > RAM8_ARENA_SIZE) {
+                hdr->bump = hdr->dyn_base;
+            }
+            a0 = hdr->bump; a1 = a0 + need_bytes;
+            hdr->bump = a1;
         }
-        hdr->bump     = a1;
-        r->lba        = lba;
-        r->size       = fsize;
-        r->nsub       = nsub;
-        r->off        = a0;
-        r->cap        = need_bytes;
-        r->dst        = (uint32_t *)(RAM8_ARENA_BASE + a0);
-        r->words      = 0u;
-        r->cksum      = 0x811C9DC5u;
-        r->rec_active = 1u;
-        cb            = (void *)sfa2_pac_datacb_hook;
+        if (a1 > a0 && a1 <= RAM8_ARENA_SIZE) {
+            for (uint32_t i = 2u; i < RAM8_MAX_SLOTS; i++) {
+                ram8_slot_t *sl = &hdr->slots[i];
+                if (sl->valid && a0 < sl->offset + sl->cap_bytes && sl->offset < a1) sl->valid = 0u;
+            }
+            r->pin_slot   = pin;
+            r->lba        = lba;
+            r->size       = fsize;
+            r->nsub       = nsub;
+            r->off        = a0;
+            r->cap        = need_bytes;
+            r->dst        = (uint32_t *)(RAM8_ARENA_BASE + a0);
+            r->words      = 0u;
+            r->cksum      = 0x811C9DC5u;
+            r->rec_active = 1u;
+            cb            = (void *)sfa2_pac_datacb_hook;
+        }
     }
     ((void (*)(void *))CD_DATA_CB_SET_FN)(cb);
     ((void (*)(void *))PAC_ISSUE_FN)(cd_ctx);
@@ -1136,6 +1173,11 @@ uint8_t port_uses_native_menu(void) {
 
 void port_tick(uint8_t arcframes_on, uint8_t balance_mode,
                uint8_t hidden_on, uint8_t inf_super_on, uint8_t ach_enabled) {
+    /* Keep externally-patched CD/PAC hooks alive under ld --gc-sections (0 bytes emitted). */
+    __asm__ volatile (
+        ".reloc 0, R_MIPS_NONE, sfa2_pac_issue_hook\n"
+        ".reloc 0, R_MIPS_NONE, sfa2_cd_get_sector_hook\n"
+    );
     /* 1. Patch Main Menu (MODE SELECT) overlay once per load */
     menu_ovl_check();
 

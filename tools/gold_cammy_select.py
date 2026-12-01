@@ -124,7 +124,7 @@ def _encode_tiles_dsm_cached(tiles: list[bytes], cache_path: str) -> bytes:
         ):
             return blob
 
-    import dsm as DSM
+    from pepa.engines.capcom_dsp import dsm as DSM
 
     blob = B.tile_codec.encode_dsm1(tiles, 0)
     if len(blob) & 3:

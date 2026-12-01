@@ -14,12 +14,19 @@
 *.o
 *.elf
 
+# Python & uv artifacts
+.venv/
+.pytest_cache/
 __pycache__/
 *.pyc
+uv.lock
 
 # Machine-specific tool paths (see local_paths.example.json)
 /local_paths.json
 
-# Test screenshots
+# Test screenshots & golden PNGs (game content)
+tests/golden/
+*.actual.png
+*.diff.png
 tools/**/*.png
 common/**/*.png

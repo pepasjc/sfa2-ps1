@@ -14,33 +14,40 @@ and relocates P2's overlay (0x801c7500 -> 0x800d8000) so even Zangief vs Gen fit
 stock 2 MB PlayStation 1 console at 60 FPS with faster CD-ROM load times.
 """
 from __future__ import annotations
-import os, sys, struct, shutil, subprocess, json
+import os
+import sys
+import struct
+import subprocess
+from pathlib import Path
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-sys.path.insert(0, os.path.join(ROOT, "tools"))
-sys.path.insert(0, os.path.join(ROOT, "common"))
-sys.path.insert(0, os.path.join(ROOT, "common", "dsp"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from iso import Disc
-import psx_disc
+from pepa.core import config
+from pepa.disc.iso import Disc
+from pepa.disc.iso9660 import IsoImage, prepare_output
+from pepa.systems.ps1 import build_ex
+
+import paths
 import build_sfa2 as B
 import gold_cammy_select
+import sfa2_audio
 
-PATHS = json.load(open(os.path.join(ROOT, "local_paths.json")))
-GCC = PATHS["mips"] + "gcc.exe"
-LD = PATHS["mips"] + "ld.exe"
-OBJCOPY = PATHS["mips"] + "objcopy.exe"
+ROOT = str(paths.ROOT)
+DISC_BIN = str(paths.GOLD_IMAGE_BIN)
+DISC_CUE = str(paths.GOLD_IMAGE_CUE)
+CACHE_DIR = str(paths.GOLD_DSM_CACHE)
+BUILD_DIR = str(paths.BUILD)
 
-DISC_BIN = os.path.join(ROOT, "work", "sfc2", "sfc2.bin")
-DISC_CUE = os.path.join(ROOT, "work", "sfc2", "sfc2.cue")
-CACHE_DIR = os.path.join(ROOT, "work", "dsm_cache_gold")
-BUILD_DIR = os.path.join(ROOT, "build")
+
+def _mips(tool: str) -> str:
+    return config.mips_prefix() + tool
 
 T_ADDR        = 0x80118900
 TILE_DEC_VA   = 0x8011DDB8
-TILE_DEC_MAX  = 2000
-PAC_TBL_VA    = 0x8017CFDC  # 67 PAC entries (31 normal * 2 + 5 mirror)
-SPR_SZ_TBL_VA = 0x8017C588  # 36-entry sprite-size table
+TILE_DEC_MAX  = 0x8011E7BC - TILE_DEC_VA  # 2564 bytes (stock tile decoder ends @ 0x8011e7bc)
+PAC_TBL_VA      = 0x8017CFDC  # 67 PAC entries (31 normal * 2 + 5 mirror)
+GAME_SND_TBL_VA = 0x8017CCF4  # PAC/GAME_SND.PAC (lba=219095, size=266240, n_sub=9)
+SPR_SZ_TBL_VA   = 0x8017C588  # 36-entry sprite-size table
 
 P1_OVL_BASE = 0x801AEA00
 P2_OVL_OLD  = 0x801C7500
@@ -58,18 +65,21 @@ MIRROR_SRC = {
 }
 
 
-def assemble_gold_dsm() -> bytes:
-    src = os.path.join(ROOT, "asm", "sfa2_dsm.S")
-    obj = os.path.join(ROOT, "work", "sfa2_gold_dsm.o")
-    elf = os.path.join(ROOT, "work", "sfa2_gold_dsm.elf")
-    out = os.path.join(ROOT, "work", "sfa2_gold_dsm.bin")
-    subprocess.run([GCC, "-c", "-march=r3000", "-EL", "-G0", src, "-o", obj], check=True)
-    subprocess.run([LD, f"-Ttext=0x{TILE_DEC_VA:x}", obj, "-o", elf], check=True)
-    subprocess.run([OBJCOPY, "-O", "binary", "-j", ".text", elf, out], check=True)
+def assemble_gold_dsm() -> tuple[bytes, int]:
+    src = str(paths.ASM / "sfa2_dsm.S")
+    paths.WORK.mkdir(parents=True, exist_ok=True)
+    obj = str(paths.WORK / "sfa2_gold_dsm.o")
+    elf = str(paths.WORK / "sfa2_gold_dsm.elf")
+    out = str(paths.WORK / "sfa2_gold_dsm.bin")
+    subprocess.run([_mips("gcc"), "-c", "-march=r3000", "-EL", "-G0", src, "-o", obj], check=True)
+    subprocess.run([_mips("ld"), f"-Ttext=0x{TILE_DEC_VA:x}", obj, "-o", elf], check=True)
+    subprocess.run([_mips("objcopy"), "-O", "binary", "-j", ".text", elf, out], check=True)
     code = open(out, "rb").read()
-    assert len(code) <= TILE_DEC_MAX
-    print(f"[asm] sfa2_gold_dsm.bin: {len(code)} B (linked @ 0x{TILE_DEC_VA:08x})")
-    return code
+    syms = build_ex.nm_symbols(_mips("nm"), elf)
+    flag_va = syms["sfa2_dsm_ram8_flag"]
+    assert len(code) <= TILE_DEC_MAX, f"sfa2_gold_dsm.bin too large: {len(code)} > {TILE_DEC_MAX}"
+    print(f"[asm] sfa2_gold_dsm.bin: {len(code)} B (max {TILE_DEC_MAX} B, linked @ 0x{TILE_DEC_VA:08x}, ram8_flag @ 0x{flag_va:08x})")
+    return code, flag_va
 
 
 def encode_char_dsm_gold(idx: int, spr: bytes) -> bytes:
@@ -89,10 +99,12 @@ def encode_char_dsm_gold(idx: int, spr: bytes) -> bytes:
 def patch_exe_gold(
     exe: bytearray,
     dsm_code: bytes,
+    dsm_flag_va: int,
     lba_meta: dict[int, tuple[int, int]],
     spr_sizes: dict[int, int],
     stock_spr_sizes: dict[int, int],
     stock_lba_map: dict[int, tuple[int, int, int]],
+    game_snd_sz: int | None = None,
 ) -> None:
     def va2off(va: int) -> int:
         return 0x800 + (va - T_ADDR)
@@ -131,6 +143,9 @@ def patch_exe_gold(
                 w32(va + 8, new_n)
             patched_tbl += 1
     assert patched_tbl == 67, f"Expected 67 PAC table entries, got {patched_tbl}"
+    if game_snd_sz is not None:
+        assert r32(GAME_SND_TBL_VA) == 219095
+        w32(GAME_SND_TBL_VA + 4, game_snd_sz)
 
     # 3. Update character sprite-size table at 0x8017c588 (entries 0..30)
     for idx in range(0x1F):
@@ -245,19 +260,28 @@ def patch_exe_gold(
 
     # 8. Place sfa2_gold_ex split across 100% untouched low RAM (0x8000c000 .text, 0x8000e600 .rodata/.bss)
     #    — zero collisions across boot, Title, Mode Select, Arcade/Char Select, and all battles!
-    sys.path.insert(0, os.path.join(ROOT, "common", "ex_ach"))
-    import build_ex
-    nm = PATHS["mips"] + "nm.exe"
     text_va = 0x8000C000
     data_va = 0x8000E600
-    tb, db, ex_entry, text_end, data_end = build_ex.build_ex_ach_split(
-        GCC, LD, OBJCOPY, nm,
-        os.path.join(ROOT, "common", "ex_ach"),
-        os.path.join(ROOT, "asm", "sfa2_port.c"),
-        text_va, data_va, os.path.join(ROOT, "work"), extra_defs=["GOLD"], tag="sfa2_gold_ex",
-        keep_syms=["sfa2_pac_issue_hook", "sfa2_cd_get_sector_hook"],
+    gold_text_spec = (
+        "*sfa2_port*.o(.text.sfa2_bal_blk_meter)\n"
+        "    *sfa2_port*.o(.text.port_* .text.draw_* .text.sfa2_menu_* .text.gold_* .text.ncat* "
+        ".text.nui_* .text.queue_* .text.psx_flush* .text.sfa2_pac_issue_hook "
+        ".text.ram8_wcopy .text.ram8_get_hdr)\n"
+        "    *psx_osd*.o(.text*)\n"
+        "    *psx_osd*.o(.rodata*)"
     )
-    ex_syms = build_ex.read_elf_syms(nm, os.path.join(ROOT, "work"), "sfa2_gold_ex")
+    tb, db, ex_entry, text_end, data_end = build_ex.build_ex_ach_split(
+        ex_dir=str(paths.EX_ACH),
+        port_c=str(paths.ASM / "sfa2_port.c"),
+        text_va=text_va,
+        data_va=data_va,
+        work_dir=str(paths.WORK),
+        extra_defs=["GOLD", f"DSM_RAM8_FLAG_VA=0x{dsm_flag_va:08X}u"],
+        tag="sfa2_gold_ex",
+        preset="sfa2",
+        text_spec=gold_text_spec,
+    )
+    ex_syms = build_ex.nm_symbols(_mips("nm"), str(paths.WORK / "sfa2_gold_ex.elf"))
     assert text_end <= 0x8000DFEC, f"sfa2_gold_ex .text overflowed 0x8000dfec: 0x{text_end:08x}"
     assert data_end <= 0x8000FFF0, f"sfa2_gold_ex .data/.bss overflowed 0x8000fff0: 0x{data_end:08x}"
     t_src = 0x801A8000
@@ -270,8 +294,8 @@ def patch_exe_gold(
         assert all(b == 0 for b in exe[off : off + len(blob)])
         exe[off : off + len(blob)] = blob
     orig_pc0 = struct.unpack_from("<I", exe, 0x10)[0]
-    stub2 = build_ex.make_copy_stub(d_src, data_va, len(db), data_end, orig_pc0)
-    stub1 = build_ex.make_copy_stub(t_src, text_va, len(tb), text_end, stub2_va)
+    stub2 = build_ex.make_copy_stub(d_src, data_va, len(db), data_end, orig_pc0, flush="jalr")
+    stub1 = build_ex.make_copy_stub(t_src, text_va, len(tb), text_end, stub2_va, flush="jalr")
     assert len(stub1) <= (stub2_va - stub1_va)
     for sva, st in ((stub1_va, stub1), (stub2_va, stub2)):
         off = va2off(sva)
@@ -294,9 +318,18 @@ def patch_exe_gold(
 
 
 def main():
-    dsm_code = assemble_gold_dsm()
+    dsm_code, dsm_flag_va = assemble_gold_dsm()
     d = Disc(DISC_BIN)
     fmap = {full: (lba, sz) for full, lba, sz, fl in d.walk() if not (fl & 2)}
+
+    # Optional QSound -> beam-search SPU ADPCM VAB audio upgrade (shares content-addressed cache with SFA2!)
+    rom_zip = sfa2_audio.find_sfa2_rom()
+    qs_rom = sfa2_audio.load_sfa2_qsound(rom_zip) if rom_zip is not None else None
+    audio_stats: list[dict] = []
+    if qs_rom is None:
+        print("[audio] SFA2_ROM not configured/found; keeping stock VAB audio")
+    else:
+        print(f"[audio] Loaded QSound ROMs from {rom_zip.name} ({len(qs_rom.samples)} samples)")
 
     # 1. Encode all 36 characters' sprite blobs (PL00..PL23) to DSM1 and extract mirror overlays
     dsm_blobs: dict[int, bytes] = {}
@@ -329,6 +362,11 @@ def main():
             if idx >= 0x1F:
                 lba_meta[lba] = (old_sz, len(subs))
                 continue
+
+            if qs_rom is not None:
+                subs, st_list = sfa2_audio.upgrade_pac_vabs(subs, qs_rom, paths.AUDIO_CACHE, f"GOLD_PL{idx:02X}")
+                if suf == "":
+                    audio_stats.extend(st_list)
 
             src_idx = MIRROR_SRC.get(idx, idx)
             new_spr = dsm_blobs[src_idx]
@@ -427,31 +465,48 @@ def main():
         f"PAC {sel_old_sz:,} -> {len(new_selecta):,} B (-{sel_old_sz - len(new_selecta):,} B!)"
     )
 
+    # 3b. Optional QSound VAB upgrade for PAC/GAME_SND.PAC
+    game_snd_sz: int | None = None
+    if qs_rom is not None:
+        gs_lba, gs_old_sz = fmap["PAC/GAME_SND.PAC"]
+        gs_subs = B.parse_pac(d.read(gs_lba, gs_old_sz))
+        gs_subs, gs_st = sfa2_audio.upgrade_pac_vabs(gs_subs, qs_rom, paths.AUDIO_CACHE, "GAME_SND")
+        audio_stats.extend(gs_st)
+        new_gs = B.rebuild_pac(gs_subs)
+        assert len(new_gs) <= gs_old_sz, f"Gold GAME_SND.PAC grew ({len(new_gs)} > {gs_old_sz})"
+        pac_updates["GAME_SND.PAC"] = (gs_lba, new_gs, len(gs_subs))
+        game_snd_sz = len(new_gs)
+        tot_upg = sum(s["upgraded"] for s in audio_stats)
+        tot_vags = sum(s["total_vags"] for s in audio_stats)
+        old_vb = sum(s["old_vb"] for s in audio_stats)
+        new_vb = sum(s["new_vb"] for s in audio_stats)
+        min_ncc = min((s["min_ncc"] for s in audio_stats if s["upgraded"] > 0), default=0.0)
+        print(f"[audio] Gold upgraded {tot_upg}/{tot_vags} VAGs across {len(audio_stats)} VABs (min NCC {min_ncc:.3f}, VB {old_vb:,} -> {new_vb:,} B, 0 overflow!)")
+
     # 4. Patch SLUS_005.84 (including SELECTA.PAC size entry at 0x8017D474)
     exe_lba, exe_sz = fmap["SLUS_005.84"]
     exe = bytearray(d.read(exe_lba, exe_sz))
-    patch_exe_gold(exe, dsm_code, lba_meta, spr_sizes, stock_spr_sizes, stock_lba_map)
+    patch_exe_gold(exe, dsm_code, dsm_flag_va, lba_meta, spr_sizes, stock_spr_sizes, stock_lba_map, game_snd_sz=game_snd_sz)
     sel_tbl_off = 0x800 + (0x8017D474 - T_ADDR)
     assert struct.unpack_from("<III", exe, sel_tbl_off) == (sel_lba, sel_old_sz, len(sel_subs))
     struct.pack_into("<I", exe, sel_tbl_off + 4, len(new_selecta))
 
     # 5. Write build/sfa2_gold_restored.bin + .cue
     os.makedirs(BUILD_DIR, exist_ok=True)
-    out_bin = os.path.join(BUILD_DIR, "sfa2_gold_restored.bin")
-    out_cue = os.path.join(BUILD_DIR, "sfa2_gold_restored.cue")
-    shutil.copy2(DISC_BIN, out_bin)
-    cue_txt = open(DISC_CUE, "r", encoding="utf-8").read().replace("sfc2.bin", "sfa2_gold_restored.bin")
+    out_bin = str(paths.GOLD_OUT_BIN)
+    out_cue = str(paths.GOLD_OUT_CUE)
+    prepare_output(DISC_BIN, out_bin, fresh=True)
+    cue_txt = open(DISC_CUE, "r", encoding="utf-8").read().replace(paths.GOLD_IMAGE_BIN.name, paths.GOLD_OUT_BIN.name)
     open(out_cue, "w", encoding="utf-8").write(cue_txt)
 
-    with open(out_bin, "r+b") as f:
-        psx_disc.write_file_sectors(f, exe_lba, bytes(exe))
-        psx_disc.write_file_sectors(f, pool_start_lba, bytes(pool_buf))
+    with IsoImage(out_bin, writable=True) as img:
+        img.write_sectors(exe_lba, bytes(exe), eof=True, zero_tail=True)
+        img.write_sectors(pool_start_lba, bytes(pool_buf), eof=True, zero_tail=True)
         dir_updates = {}
         for fname, (lba, new_pac, _) in pac_updates.items():
-            psx_disc.write_file_sectors(f, lba, new_pac)
+            img.write_sectors(lba, new_pac, eof=True, zero_tail=True)
             dir_updates[fname] = (lba, len(new_pac))
-        pac_lba, pac_sz = psx_disc.find_dir_lba(f, "PAC")
-        n_dir = psx_disc.update_dir_entries(f, pac_lba, pac_sz, dir_updates)
+        n_dir = img.update_dir_entries("PAC", dir_updates)
         assert n_dir == len(dir_updates)
 
     print(f"[done] Built {out_bin} ({len(pac_updates)} PACs updated + 10 stock toggle PACs in pool, SLUS_005.84 patched!)")

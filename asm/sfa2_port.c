@@ -667,37 +667,65 @@ static void apply_balance(uint8_t sfa2_bal) {
 
 /* ---------------- Gold Hidden Characters (Cammy in ALL Modes + 1x START Shin Akuma / EX Sakura) ---------------- */
 
-/* Clamp visual table index 0x1E (Cammy) -> 0x0A (M. Bison) inside Arcade SELECTA.PAC[20]
- * so 30-entry SELECTA tables (and cursor X/Y via 0x8018FA2C) never read out of bounds
- * while real char_id in P1_CHR_ADDR stays 0x1E! */
-static void gold_sa_tbl_clamp(void *a0, uint32_t a1, void *a2) {
+#define CAMMY_HDR_VA 0x80035100u /* 'CAMY' block appended in SELECTA.PAC[20] free RAM tail */
+
+/* Native Arcade Mode Cammy preview hook for SELECTA.PAC[20] calls to 0x80130274(obj, char_id, tbl).
+ * When char_id == 0x1E (Cammy), switches obj's POS/DESC base to CAMMY_HDR_VA and feeds Cammy's
+ * large bust portrait (0x8002856C), 5-frame standing stance (0x80029974 / 0x800299EC), and 'CAMMY'
+ * nameplate (0x80029EB4)! Keeps grid cursor tables (0x80028C78) cleanly clamped to Bison (0x0A). */
+static void gold_sa_tbl_hook(void *a0, uint32_t a1, void *a2) {
+    uint32_t tbl = (uint32_t)a2;
+    uint32_t hdr = CAMMY_HDR_VA;
+    int has_cammy = (U32(hdr) == 0x594D4143u);
     if (a1 == 0x1Eu) {
+        if (has_cammy && tbl == 0x8002856Cu) {
+            U32((uint32_t)a0 + 0x98u) = U32(hdr + 0x04u);
+            U32((uint32_t)a0 + 0x9Cu) = U32(hdr + 0x08u);
+            ((void (*)(void *, uint32_t, void *))0x80130274u)(a0, 0u, (void *)(hdr + 0x0Cu));
+            return;
+        }
+        if (has_cammy && (tbl == 0x80029974u || tbl == 0x800299ECu)) {
+            U32((uint32_t)a0 + 0x98u) = U32(hdr + 0x04u);
+            U32((uint32_t)a0 + 0x9Cu) = U32(hdr + 0x08u);
+            ((void (*)(void *, uint32_t, void *))0x80130274u)(a0, 0u, (void *)(hdr + 0x10u));
+            return;
+        }
+        if (has_cammy && tbl == 0x80029EB4u) {
+            U32((uint32_t)a0 + 0x98u) = U32(hdr + 0x04u);
+            U32((uint32_t)a0 + 0x9Cu) = U32(hdr + 0x08u);
+            ((void (*)(void *, uint32_t, void *))0x80130274u)(a0, 0u, (void *)(hdr + 0x14u));
+            return;
+        }
         a1 = 0x0Au;
         if (U32(0x8018FA2Cu) == 0x1Eu) U32(0x8018FA2Cu) = 0x0Au;
+    } else if (has_cammy &&
+               (tbl == 0x8002856Cu || tbl == 0x80029974u || tbl == 0x800299ECu || tbl == 0x80029EB4u)) {
+        U32((uint32_t)a0 + 0x98u) = 0x80018EE8u;
+        U32((uint32_t)a0 + 0x9Cu) = 0x8001BCD4u;
     }
     ((void (*)(void *, uint32_t, void *))0x80130274u)(a0, a1, a2);
 }
 
-static void gold_sa_pal1_clamp(void *a0) {
+/* Native 3-CLUT portrait palette loader for Cammy (0x1E) in Arcade SELECTA.PAC[20]. */
+static void gold_sa_pal1_hook(void *a0) {
     uint32_t fptr = U32((uint32_t)a0 + 0x40u);
-    uint8_t saved = 0u;
-    if (fptr >= 0x80190000u && fptr < 0x801B0000u) {
-        saved = U8(fptr + 0xA7u);
-        if (saved == 0x1Eu) U8(fptr + 0xA7u) = 0x0Au;
+    if (fptr >= 0x80190000u && fptr < 0x801B0000u &&
+        U8(fptr + 0xA7u) == 0x1Eu && U32(CAMMY_HDR_VA) == 0x594D4143u) {
+        uint32_t pslot = U8(fptr + 0xA6u);
+        uint32_t col   = U8(fptr + 0xD4u);
+        if (col >= 6u) col = 0u;
+        uint32_t src  = U32(CAMMY_HDR_VA + 0x18u) + col * 96u;
+        uint32_t dst1 = 0x801A1EF0u + pslot * 96u;
+        uint32_t dst2 = 0x801A36F0u + pslot * 96u;
+        for (uint32_t i = 0u; i < 48u; i++) {
+            uint16_t c = *(volatile uint16_t *)(src + i * 2u);
+            *(volatile uint16_t *)(dst1 + i * 2u) = c;
+            *(volatile uint16_t *)(dst2 + i * 2u) = c;
+        }
+        ((void (*)(int, int))0x80136CECu)(0, 0);
+        return;
     }
     ((void (*)(void *))0x80011D64u)(a0);
-    if (saved == 0x1Eu) U8(fptr + 0xA7u) = 0x1Eu;
-}
-
-static void gold_sa_pal2_clamp(void *a0) {
-    uint32_t fptr = U32((uint32_t)a0 + 0x40u);
-    uint8_t saved = 0u;
-    if (fptr >= 0x80190000u && fptr < 0x801B0000u) {
-        saved = U8(fptr + 0xA7u);
-        if (saved == 0x1Eu) U8(fptr + 0xA7u) = 0x0Au;
-    }
-    ((void (*)(void *))0x800144B0u)(a0);
-    if (saved == 0x1Eu) U8(fptr + 0xA7u) = 0x1Eu;
 }
 
 static void apply_hidden_gold(uint8_t hidden_on) {
@@ -715,19 +743,21 @@ static void apply_hidden_gold(uint8_t hidden_on) {
 
     /* 3. Arcade / Survival Character Select overlay (SELECTA.PAC[20] @ 0x80010000) */
     if (U32(0x80012970u) == 0x2C420006u && U32(0x80014D34u) == 0x90A500A7u) {
-        uint32_t j_tbl  = 0x0C000000u | (((uint32_t)gold_sa_tbl_clamp  & 0x0FFFFFFFu) >> 2);
-        uint32_t j_pal1 = 0x0C000000u | (((uint32_t)gold_sa_pal1_clamp & 0x0FFFFFFFu) >> 2);
-        uint32_t j_pal2 = 0x0C000000u | (((uint32_t)gold_sa_pal2_clamp & 0x0FFFFFFFu) >> 2);
+        uint32_t j_tbl  = 0x0C000000u | (((uint32_t)gold_sa_tbl_hook  & 0x0FFFFFFFu) >> 2);
+        uint32_t j_pal1 = 0x0C000000u | (((uint32_t)gold_sa_pal1_hook & 0x0FFFFFFFu) >> 2);
         if (U32(0x80013C5Cu) == 0x0C04C09Du || U32(0x80014D40u) == 0x0C04C09Du) {
+            U32(0x80011B18u) = j_tbl;
             U32(0x80011BD0u) = j_tbl;
             U32(0x80013C5Cu) = j_tbl;
+            U32(0x80014298u) = j_tbl;
+            U32(0x800142D8u) = j_tbl;
             U32(0x80014390u) = j_tbl;
+            U32(0x800143E0u) = j_tbl;
             U32(0x80014CD8u) = j_tbl;
             U32(0x80014D40u) = j_tbl;
             U32(0x80011AA8u) = j_pal1;
             U32(0x80011BBCu) = j_pal1;
-            U32(0x80014210u) = j_pal2;
-            U32(0x8001437Cu) = j_pal2;
+            U32(0x80011C0Cu) = j_pal1;
             U8(0x800285E8u + 0x1Eu) = 0x0Au; /* base char map for 0x1E (keeps 1P/2P cursor on Bison!) */
             psx_flush_cache();
         }

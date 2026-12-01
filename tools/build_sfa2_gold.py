@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.join(ROOT, "common", "dsp"))
 from iso import Disc
 import psx_disc
 import build_sfa2 as B
+import gold_cammy_select
 
 PATHS = json.load(open(os.path.join(ROOT, "local_paths.json")))
 GCC = PATHS["mips"] + "gcc.exe"
@@ -401,12 +402,30 @@ def main():
     assert pool_used_secs <= pool_total_secs, f"Gold stock PAC pool overflow: {pool_used_secs} > {pool_total_secs}"
     print(f"[pool] Packed 10 stock PACs into PL1F..PL23 pool: {pool_used_secs}/{pool_total_secs} sectors ({pool_total_secs - pool_used_secs} spare!)")
 
-    # 3. Patch SLUS_005.84
+    # 3. Build patched SELECTA.PAC with native Cammy Arcade Character Select preview
+    #    (large 3-CLUT bust portrait + 5-frame standing stance + 'CAMMY' nameplate + DSM1 tiles!)
+    sel_lba, sel_old_sz = fmap["PAC/SELECTA.PAC"]
+    sel_subs = B.parse_pac(d.read(sel_lba, sel_old_sz))
+    pl1e_subs = B.parse_pac(d.read(*fmap["PAC/PL1E.PAC"]))
+    new_selecta, sel_st = gold_cammy_select.patch_selecta_cammy(sel_subs, pl1e_subs, CACHE_DIR)
+    assert len(new_selecta) <= sel_old_sz, f"SELECTA.PAC grew: {len(new_selecta)} > {sel_old_sz}"
+    pac_updates["SELECTA.PAC"] = (sel_lba, new_selecta, len(sel_subs))
+    print(
+        f"[selecta] Injected Cammy preview (+{sel_st['added_tiles']}t: {sel_st['port_tiles']}t portrait + "
+        f"{sel_st['stand_tiles']}t idle + {sel_st['name_tiles']}t name, ovl end 0x{sel_st['ovl_end_va']:08x}): "
+        f"spr {sel_st['spr_old']:,} -> {sel_st['spr_new']:,} B DSM1, "
+        f"PAC {sel_old_sz:,} -> {len(new_selecta):,} B (-{sel_old_sz - len(new_selecta):,} B!)"
+    )
+
+    # 4. Patch SLUS_005.84 (including SELECTA.PAC size entry at 0x8017D474)
     exe_lba, exe_sz = fmap["SLUS_005.84"]
     exe = bytearray(d.read(exe_lba, exe_sz))
     patch_exe_gold(exe, dsm_code, lba_meta, spr_sizes, stock_spr_sizes, stock_lba_map)
+    sel_tbl_off = 0x800 + (0x8017D474 - T_ADDR)
+    assert struct.unpack_from("<III", exe, sel_tbl_off) == (sel_lba, sel_old_sz, len(sel_subs))
+    struct.pack_into("<I", exe, sel_tbl_off + 4, len(new_selecta))
 
-    # 4. Write build/sfa2_gold_restored.bin + .cue
+    # 5. Write build/sfa2_gold_restored.bin + .cue
     os.makedirs(BUILD_DIR, exist_ok=True)
     out_bin = os.path.join(BUILD_DIR, "sfa2_gold_restored.bin")
     out_cue = os.path.join(BUILD_DIR, "sfa2_gold_restored.cue")

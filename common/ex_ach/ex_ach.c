@@ -201,7 +201,6 @@ static void tick_popup(void) {
         g_pop_head = (uint8_t)((g_pop_head + 1u) % POP_QSIZE);
         g_pop_active = 1u;
         g_pop_timer = POP_FRAMES;
-        port_play_sfx(SFX_OK);
     }
     if (!g_pop_active) return;
 

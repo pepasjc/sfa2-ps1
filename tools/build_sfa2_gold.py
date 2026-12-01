@@ -255,7 +255,9 @@ def patch_exe_gold(
         os.path.join(ROOT, "common", "ex_ach"),
         os.path.join(ROOT, "asm", "sfa2_port.c"),
         text_va, data_va, os.path.join(ROOT, "work"), extra_defs=["GOLD"], tag="sfa2_gold_ex",
+        keep_syms=["sfa2_pac_issue_hook", "sfa2_cd_get_sector_hook"],
     )
+    ex_syms = build_ex.read_elf_syms(nm, os.path.join(ROOT, "work"), "sfa2_gold_ex")
     assert text_end <= 0x8000DFEC, f"sfa2_gold_ex .text overflowed 0x8000dfec: 0x{text_end:08x}"
     assert data_end <= 0x8000FFF0, f"sfa2_gold_ex .data/.bss overflowed 0x8000fff0: 0x{data_end:08x}"
     t_src = 0x801A8000
@@ -279,8 +281,16 @@ def patch_exe_gold(
     # Hook PutDispEnv caller at 0x80119608 -> jal ex_ach_putdispenv
     assert r32(0x80119608) == (0x0C000000 | ((0x80159228 & 0x0FFFFFFF) >> 2))
     w32(0x80119608, 0x0C000000 | ((ex_entry & 0x0FFFFFFF) >> 2))
+    # Hook 8 MB RAM PAC cache: PAC_START -> PAC_ISSUE & 4 CdGetSector sites in PAC_READ_RAM/RING
+    pac_issue_va = ex_syms["sfa2_pac_issue_hook"]
+    cd_get_sec_va = ex_syms["sfa2_cd_get_sector_hook"]
+    assert r32(0x8014EE34) == (0x0C000000 | ((0x8014EEE0 & 0x0FFFFFFF) >> 2))
+    w32(0x8014EE34, 0x0C000000 | ((pac_issue_va & 0x0FFFFFFF) >> 2))
+    for va in (0x8014F758, 0x8014F774, 0x8014F794, 0x8014F804):
+        assert r32(va) == (0x0C000000 | ((0x8015DC04 & 0x0FFFFFFF) >> 2))
+        w32(va, 0x0C000000 | ((cd_get_sec_va & 0x0FFFFFFF) >> 2))
 
-    print(f"[exe] Patched SLUS_005.84: DSM1 @ 0x{TILE_DEC_VA:08x}, P2 ovl @ 0x{P2_OVL_NEW:08x}, EX+Ach @ 0x{text_va:08x}/0x{data_va:08x}!")
+    print(f"[exe] Patched SLUS_005.84: DSM1 @ 0x{TILE_DEC_VA:08x}, P2 ovl @ 0x{P2_OVL_NEW:08x}, EX+Ach+8MB @ 0x{text_va:08x}..0x{text_end:08x} / 0x{data_va:08x}..0x{data_end:08x}!")
 
 
 def main():

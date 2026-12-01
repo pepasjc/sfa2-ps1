@@ -2,6 +2,16 @@
 from __future__ import annotations
 import os, subprocess, tempfile
 
+def read_elf_syms(nm: str, work_dir: str, tag: str) -> dict[str, int]:
+    elf = os.path.join(work_dir, f"{tag}.elf")
+    syms: dict[str, int] = {}
+    for line in subprocess.check_output([nm, elf], text=True).splitlines():
+        parts = line.split()
+        if len(parts) == 3:
+            syms[parts[2]] = int(parts[0], 16) & 0xFFFFFFFF
+    return syms
+
+
 def build_ex_ach(
     gcc: str,
     ld: str,
@@ -13,6 +23,7 @@ def build_ex_ach(
     work_dir: str,
     extra_defs: list[str] | None = None,
     tag: str = "ex_ach",
+    keep_syms: list[str] | None = None,
 ) -> tuple[bytes, int, int]:
     """Returns (flat_binary_bytes, entry_va, total_mem_end_va)."""
     os.makedirs(work_dir, exist_ok=True)
@@ -49,7 +60,10 @@ SECTIONS {{
 """)
     elf = os.path.join(work_dir, f"{tag}.elf")
     binp = os.path.join(work_dir, f"{tag}.bin")
-    subprocess.run([ld, "--gc-sections", "-T", ld_script, *objs, "-o", elf], check=True)
+    u_flags = []
+    for sym in (keep_syms or []):
+        u_flags += ["-u", sym]
+    subprocess.run([ld, "--gc-sections", *u_flags, "-T", ld_script, *objs, "-o", elf], check=True)
     subprocess.run([objcopy, "-O", "binary", elf, binp], check=True)
 
     syms = {}
@@ -76,6 +90,7 @@ def build_ex_ach_split(
     work_dir: str,
     extra_defs: list[str] | None = None,
     tag: str = "ex_ach",
+    keep_syms: list[str] | None = None,
 ) -> tuple[bytes, bytes, int, int, int]:
     """Split-section build: .text @ text_va, .rodata/.data/.bss @ data_va.
     Returns (text_bytes, data_bytes, entry_va, text_end_va, data_end_va).
@@ -104,9 +119,9 @@ ENTRY(ex_ach_putdispenv)
 SECTIONS {{
   . = 0x{text_va:08x};
   .text : {{
-    *sfa2_port*.o(.text*)
+    *sfa2_port*.o(.text.sfa2_bal_blk_meter)
+    *sfa2_port*.o(.text.port_* .text.draw_* .text.sfa2_menu_* .text.gold_* .text.ncat* .text.nui_* .text.queue_* .text.psx_flush* .text.sfa2_pac_issue_hook .text.sfa2_cd_get_sector_hook .text.ram8_wcopy .text.ram8_get_hdr)
     *psx_osd*.o(.text*)
-    *sfa2_port*.o(.rodata.s_af_patches)
     *psx_osd*.o(.rodata*)
   }}
   _etext = .;
@@ -123,7 +138,10 @@ SECTIONS {{
     elf = os.path.join(work_dir, f"{tag}.elf")
     tbin = os.path.join(work_dir, f"{tag}.text.bin")
     dbin = os.path.join(work_dir, f"{tag}.data.bin")
-    subprocess.run([ld, "--gc-sections", "-T", ld_script, *objs, "-o", elf], check=True)
+    u_flags = []
+    for sym in (keep_syms or []):
+        u_flags += ["-u", sym]
+    subprocess.run([ld, "--gc-sections", *u_flags, "-T", ld_script, *objs, "-o", elf], check=True)
     subprocess.run([objcopy, "-O", "binary", "-j", ".text", elf, tbin], check=True)
     subprocess.run([objcopy, "-O", "binary", "-j", ".text2", "-j", ".rodata", "-j", ".data", elf, dbin], check=True)
 

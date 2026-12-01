@@ -110,17 +110,7 @@ void ex_ach_get_totals(uint32_t *out_cnt, uint32_t *out_pts, uint32_t *out_max_p
 }
 
 static void handle_ui_input(uint16_t pad, uint16_t nw) {
-    /* L2 + R2 (or SELECT + L2) toggles EX OPTIONS anytime */
-    int combo_now  = ((pad & (PAD_L2 | PAD_R2)) == (PAD_L2 | PAD_R2)) ||
-                     ((pad & (PAD_SELECT | PAD_L2)) == (PAD_SELECT | PAD_L2));
-    int combo_prev = ((g_pad_prev & (PAD_L2 | PAD_R2)) == (PAD_L2 | PAD_R2)) ||
-                     ((g_pad_prev & (PAD_SELECT | PAD_L2)) == (PAD_SELECT | PAD_L2));
-    if (combo_now && !combo_prev) {
-        g_ui_mode = g_ui_mode ? 0u : 1u;
-        g_ui_ret = 0u;
-        port_play_sfx(SFX_OK);
-        return;
-    }
+    /* EX Options & Achievements are accessed exclusively from the Main Menu (no mid-battle overlay). */
     if (g_ui_mode == 0u) return;
 
     /* Simple directional auto-repeat */

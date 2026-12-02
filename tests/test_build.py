@@ -61,12 +61,13 @@ def test_sfa2_gold_build_integrity_and_goldens(gold_built, golden):
         lba, sz = files[nm]
         _verify_file_sectors(paths.GOLD_OUT_BIN, lba, sz)
 
-    # Verify Gold split-RAM budgets (strict low-RAM safety!)
+    # Verify Gold spanned PSIO-safe budgets (zero overlap with PSIO reserved kernel RAM!)
+    from pepa.systems.ps1 import hooks_build
     dsm_bin = (paths.WORK / "sfa2_gold_dsm.bin").read_bytes()
     assert len(dsm_bin) <= (0x8011E7BC - 0x8011DDB8)
     syms = build_ex.nm_symbols(config.mips_prefix() + "nm", str(paths.WORK / "sfa2_gold_ex.elf"))
-    assert syms["_etext"] <= 0x8000DFEC, f"Gold .text overflow: 0x{syms['_etext']:08x}"
-    assert syms["_end"] <= 0x8000FFF0, f"Gold .rodata/.bss overflow: 0x{syms['_end']:08x}"
+    for s in ("ex_ach_putdispenv", "sfa2_pac_issue_hook", "sfa2_cd_get_sector_hook"):
+        hooks_build.check_psio_safe(syms[s], syms[s] + 4, strict=True, label=s)
 
     # Verify SELECTA.PAC has 'CAMY' header & DSM1 sprites
     sa_subs = B.parse_pac(d.read(*files["PAC/SELECTA.PAC"]))

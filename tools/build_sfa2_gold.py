@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pepa.core import config
 from pepa.disc.iso import Disc
 from pepa.disc.iso9660 import IsoImage, prepare_output
-from pepa.systems.ps1 import build_ex
+from pepa.systems.ps1 import build_ex, hooks_build
 
 import paths
 import build_sfa2 as B
@@ -258,50 +258,101 @@ def patch_exe_gold(
     # Emit Arcade Frames toggle header BEFORE compiling sfa2_port.c!
     B.write_af_header(os.path.join(ROOT, "work", "gold_af_tables.h"), af_patches)
 
-    # 8. Place sfa2_gold_ex split across 100% untouched low RAM (0x8000c000 .text, 0x8000e600 .rodata/.bss)
-    #    — zero collisions across boot, Title, Mode Select, Arcade/Char Select, and all battles!
-    text_va = 0x8000C000
-    data_va = 0x8000E600
-    gold_text_spec = (
-        "*sfa2_port*.o(.text.sfa2_bal_blk_meter)\n"
-        "    *sfa2_port*.o(.text.port_* .text.draw_* .text.sfa2_menu_* .text.gold_* .text.ncat* "
-        ".text.nui_* .text.queue_* .text.psx_flush* .text.sfa2_pac_issue_hook "
-        ".text.ram8_wcopy .text.ram8_get_hdr)\n"
-        "    *psx_osd*.o(.text*)\n"
-        "    *psx_osd*.o(.rodata*)"
+    # 8. Place sfa2_gold_ex strictly inside PSIO-safe kernel RAM spans (hooks_build.PSIO_SAFE_SPANS)
+    #    plus two verified-dead .text slots inside SLUS_005.84 (DSM tail 0x8011e700..0x8011e7bc &
+    #    bypassed mirror-loader body 0x8014e20c..0x8014e2a0) — zero overlap with PSIO live kernel RAM!
+    dsm_end_va = (TILE_DEC_VA + len(dsm_code) + 15) & ~15
+    gold_spans = list(hooks_build.PSIO_SAFE_SPANS) + [
+        (dsm_end_va, 0x8011E7BC),
+        (0x8014E20C, 0x8014E2A0),
+    ]
+    compact_cflags = [
+        "-Os", "-G0", "-march=r3000", "-EL", "-mno-abicalls", "-fno-pic", "-mno-gpopt",
+        "-msoft-float", "-fno-builtin", "-nostdlib", "-ffreestanding",
+    ]
+    ex_srcs = build_ex._srcs(str(paths.EX_ACH), str(paths.ASM / "sfa2_port.c"), None)
+    ex_chunks, ex_syms = hooks_build.compile_spanned_blob(
+        [(s, "-Os") for s in ex_srcs],
+        spans=gold_spans,
+        out_dir=str(paths.WORK),
+        includes=[str(paths.EX_ACH), build_ex.C_DIR, str(paths.WORK)],
+        defines=["GOLD", f"DSM_RAM8_FLAG_VA=0x{dsm_flag_va:08X}u"],
+        keep_syms=["ex_ach_putdispenv", "sfa2_pac_issue_hook", "sfa2_cd_get_sector_hook"],
+        entry="ex_ach_putdispenv",
+        name="sfa2_gold_ex",
+        cflags=compact_cflags,
     )
-    tb, db, ex_entry, text_end, data_end = build_ex.build_ex_ach_split(
-        ex_dir=str(paths.EX_ACH),
-        port_c=str(paths.ASM / "sfa2_port.c"),
-        text_va=text_va,
-        data_va=data_va,
-        work_dir=str(paths.WORK),
-        extra_defs=["GOLD", f"DSM_RAM8_FLAG_VA=0x{dsm_flag_va:08X}u"],
-        tag="sfa2_gold_ex",
-        preset="sfa2",
-        text_spec=gold_text_spec,
-    )
-    ex_syms = build_ex.nm_symbols(_mips("nm"), str(paths.WORK / "sfa2_gold_ex.elf"))
-    assert text_end <= 0x8000DFEC, f"sfa2_gold_ex .text overflowed 0x8000dfec: 0x{text_end:08x}"
-    assert data_end <= 0x8000FFF0, f"sfa2_gold_ex .data/.bss overflowed 0x8000fff0: 0x{data_end:08x}"
-    t_src = 0x801A8000
-    d_src = (t_src + len(tb) + 3) & ~3
-    stub1_va = 0x801AD000
-    stub2_va = 0x801AD080
-    assert d_src + len(db) <= stub1_va, f"sfa2_gold_ex staging overflow: 0x{d_src+len(db):08x}"
-    for src, blob in ((t_src, tb), (d_src, db)):
-        off = va2off(src)
-        assert all(b == 0 for b in exe[off : off + len(blob)])
-        exe[off : off + len(blob)] = blob
+    ex_entry = ex_syms["ex_ach_putdispenv"]
+
+    def make_spanned_copy_stub(
+        stub_va: int,
+        entries: list[tuple[int, int, int, int]],
+        orig_pc0: int,
+    ) -> bytes:
+        n_code = 21 + 4 + 2  # jalr FlushCache (4 words) + j orig_pc0; nop (2 words)
+        table_va = stub_va + n_code * 4
+        ins = [
+            0x3C080000 | ((table_va >> 16) & 0xFFFF),          # 0:  lui   $t0, %hi(table_va)
+            0x35080000 | (table_va & 0xFFFF),                  # 1:  ori   $t0, $t0, %lo(table_va)
+            # outer (2):
+            0x8D0A0004,                                        # 2:  lw    $t2, 4($t0)  (dst)
+            0x8D090000,                                        # 3:  lw    $t1, 0($t0)  (src)
+            0x11400000 | ((21 - 5) & 0xFFFF),                  # 4:  beq   $t2, $zero, done
+            0x8D0B0008,                                        # 5:  lw    $t3, 8($t0)  (copy_end)
+            0x8D0C000C,                                        # 6:  lw    $t4, 12($t0) (zero_end)
+            0x25080010,                                        # 7:  addiu $t0, $t0, 16
+            # copy_loop (8):
+            0x114B0000 | ((16 - 9) & 0xFFFF),                  # 8:  beq   $t2, $t3, zero_loop
+            0x00000000,                                        # 9:  nop
+            0x8D2D0000,                                        # 10: lw    $t5, 0($t1)
+            0x25290004,                                        # 11: addiu $t1, $t1, 4
+            0xAD20FFFC,                                        # 12: sw    $zero, -4($t1)
+            0xAD4D0000,                                        # 13: sw    $t5, 0($t2)
+            0x10000000 | ((8 - 15) & 0xFFFF),                  # 14: b     copy_loop
+            0x254A0004,                                        # 15: addiu $t2, $t2, 4
+            # zero_loop (16):
+            0x114C0000 | ((2 - 17) & 0xFFFF),                  # 16: beq   $t2, $t4, outer
+            0x00000000,                                        # 17: nop
+            0xAD400000,                                        # 18: sw    $zero, 0($t2)
+            0x10000000 | ((16 - 20) & 0xFFFF),                 # 19: b     zero_loop
+            0x254A0004,                                        # 20: addiu $t2, $t2, 4
+            # done (21): BIOS FlushCache() A(44h) via jalr, then j orig_pc0
+            0x3C0A8000, 0x354A00A0, 0x0140F809, 0x24090044,
+            0x08000000 | ((orig_pc0 & 0x0FFFFFFF) >> 2), 0x00000000,
+        ]
+        assert len(ins) == n_code
+        tbl = bytearray()
+        for src_va, dst_va, copy_len, total_len in entries:
+            tbl += struct.pack("<IIII", src_va, dst_va, dst_va + copy_len, dst_va + total_len)
+        tbl += struct.pack("<IIII", 0, 0, 0, 0)
+        return b"".join(struct.pack("<I", w) for w in ins) + bytes(tbl)
+
+    stage_cur = 0x801A8000
+    stub_va = 0x801AD000
+    copy_entries: list[tuple[int, int, int, int]] = []
+    for dst_va, blob in ex_chunks:
+        total_len = (len(blob) + 3) & ~3
+        padded = blob + bytes(total_len - len(blob))
+        if dst_va >= T_ADDR:
+            # Dead .text slot inside SLUS_005.84: write directly into EXE image!
+            off = va2off(dst_va)
+            exe[off : off + total_len] = padded
+        else:
+            copy_len = (len(padded.rstrip(b"\x00")) + 3) & ~3
+            assert stage_cur + copy_len <= stub_va, f"sfa2_gold_ex staging overflow: 0x{stage_cur+copy_len:08x}"
+            off = va2off(stage_cur)
+            assert all(b == 0 for b in exe[off : off + copy_len])
+            exe[off : off + copy_len] = padded[:copy_len]
+            copy_entries.append((stage_cur, dst_va, copy_len, total_len))
+            stage_cur += copy_len
+
     orig_pc0 = struct.unpack_from("<I", exe, 0x10)[0]
-    stub2 = build_ex.make_copy_stub(d_src, data_va, len(db), data_end, orig_pc0, flush="jalr")
-    stub1 = build_ex.make_copy_stub(t_src, text_va, len(tb), text_end, stub2_va, flush="jalr")
-    assert len(stub1) <= (stub2_va - stub1_va)
-    for sva, st in ((stub1_va, stub1), (stub2_va, stub2)):
-        off = va2off(sva)
-        assert all(b == 0 for b in exe[off : off + len(st)])
-        exe[off : off + len(st)] = st
-    struct.pack_into("<I", exe, 0x10, stub1_va)
+    stub = make_spanned_copy_stub(stub_va, copy_entries, orig_pc0)
+    st_off = va2off(stub_va)
+    assert st_off + len(stub) <= len(exe), f"sfa2_gold_ex stub overflow: {len(stub)}"
+    assert all(b == 0 for b in exe[st_off : st_off + len(stub)])
+    exe[st_off : st_off + len(stub)] = stub
+    struct.pack_into("<I", exe, 0x10, stub_va)
     # Hook PutDispEnv caller at 0x80119608 -> jal ex_ach_putdispenv
     assert r32(0x80119608) == (0x0C000000 | ((0x80159228 & 0x0FFFFFFF) >> 2))
     w32(0x80119608, 0x0C000000 | ((ex_entry & 0x0FFFFFFF) >> 2))
@@ -314,7 +365,7 @@ def patch_exe_gold(
         assert r32(va) == (0x0C000000 | ((0x8015DC04 & 0x0FFFFFFF) >> 2))
         w32(va, 0x0C000000 | ((cd_get_sec_va & 0x0FFFFFFF) >> 2))
 
-    print(f"[exe] Patched SLUS_005.84: DSM1 @ 0x{TILE_DEC_VA:08x}, P2 ovl @ 0x{P2_OVL_NEW:08x}, EX+Ach+8MB @ 0x{text_va:08x}..0x{text_end:08x} / 0x{data_va:08x}..0x{data_end:08x}!")
+    print(f"[exe] Patched SLUS_005.84: DSM1 @ 0x{TILE_DEC_VA:08x}, P2 ovl @ 0x{P2_OVL_NEW:08x}, EX+Ach+8MB across {len(ex_chunks)} PSIO-safe spans (entry=0x{ex_entry:08x})!")
 
 
 def main():

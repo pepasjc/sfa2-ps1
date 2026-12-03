@@ -259,18 +259,28 @@ def patch_exe_gold(
     B.write_af_header(os.path.join(ROOT, "work", "gold_af_tables.h"), af_patches)
 
     # 8. Place sfa2_gold_ex strictly inside PSIO-safe kernel RAM spans (hooks_build.PSIO_SAFE_SPANS)
-    #    plus two verified-dead .text slots inside SLUS_005.84 (DSM tail 0x8011e700..0x8011e7bc &
-    #    bypassed mirror-loader body 0x8014e20c..0x8014e2a0) — zero overlap with PSIO live kernel RAM!
+    #    plus verified zero-caller dead .text slots inside SLUS_005.84 (DSM tail, bypassed mirror
+    #    loader, and unreferenced PsyQ libgpu Dump*/debug & libspu functions — zero refs in EXE or
+    #    any disc overlay) — zero overlap with PSIO live kernel RAM!
     dsm_end_va = (TILE_DEC_VA + len(dsm_code) + 15) & ~15
     gold_spans = list(hooks_build.PSIO_SAFE_SPANS) + [
         (dsm_end_va, 0x8011E7BC),
         (0x8014E20C, 0x8014E2A0),
+        (0x80157C98, 0x80157DE0),  # DumpTPage / DumpClut (0 refs on disc)
+        (0x80158024, 0x80158238),  # DumpOTag / unused Set* (0 refs on disc)
+        (0x80158270, 0x8015849C),  # DumpDrawEnv / DumpDispEnv (0 refs on disc)
+        (0x80158620, 0x80158844),  # unused libgpu debug helper (0 refs on disc)
+        (0x801590D4, 0x80159228),  # unused libgpu helper (0 refs on disc)
+        (0x801596D0, 0x80159868),  # unused libgpu image helper (0 refs on disc)
+        (0x8015BE14, 0x8015C100),  # unused libspu utility (0 refs on disc)
     ]
     compact_cflags = [
         "-Os", "-G0", "-march=r3000", "-EL", "-mno-abicalls", "-fno-pic", "-mno-gpopt",
         "-msoft-float", "-fno-builtin", "-nostdlib", "-ffreestanding",
     ]
-    ex_srcs = build_ex._srcs(str(paths.EX_ACH), str(paths.ASM / "sfa2_port.c"), None)
+    # SFA2 Gold renders all EX Options, Achievements, popups, and FPS via the native Capcom font
+    # engine, so omit unused psx_osd.c to keep ~1.5 KB of PSIO-safe kernel RAM free.
+    ex_srcs = [str(paths.EX_ACH / "ex_ach.c"), str(paths.ASM / "sfa2_port.c")]
     ex_chunks, ex_syms = hooks_build.compile_spanned_blob(
         [(s, "-Os") for s in ex_srcs],
         spans=gold_spans,

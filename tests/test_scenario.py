@@ -10,6 +10,7 @@ from conftest import (
     has_green_ram8_badge,
     open_psx,
     sfa2_vs_pick_and_fight,
+    verify_memcard_persistence,
 )
 
 
@@ -40,3 +41,21 @@ def test_sfa2_beetle_2mb(sfa2_cue, golden):
         e.image().save(paths.WORK / "emu" / "test_sfa2_beetle_2mb_zg.png")
     finally:
         e.close()
+
+
+@pytest.mark.scenario
+@pytest.mark.needs_core
+def test_sfa2_beetle_2mb_memcard_persistence(sfa2_cue):
+    """Dedicated BASLUS-00258ACH Memory Card persistence across cold reboot on Beetle PSX 2 MB."""
+    verify_memcard_persistence(
+        cue=sfa2_cue,
+        elf=paths.WORK / "sfa2_ex.elf",
+        boot_fn=boot_sfa2_to_modesel,
+        card_name="BASLUS-00258ACH",
+        card_title="SFA2 ACHIEVEMENTS",
+        exp_n=32,
+        ex_idx=4,
+        opt_toggles=[4],  # FPS METER ON
+        p1_hp_va=0x80198194 + 0x5C,
+        p2_hp_va=0x80198528 + 0x5C,
+    )

@@ -87,7 +87,7 @@ def sfa2_vs_pick_and_fight(
             break
     assert battle_f is not None, "Battle failed to reach HP1=HP2=144 within 1600 frames"
 
-    e.step(300)
+    e.step(380)
     prev = np.asarray(e.image()).copy()
     changed = 0
     btns1 = ["right", "right+square", "right", "right+triangle", "left", "down+circle"]
@@ -144,3 +144,161 @@ def gold_cue() -> Path:
     if not paths.GOLD_OUT_CUE.is_file():
         pytest.skip("build/sfa2_gold_restored.cue not built yet (run `uv run python tools/build_sfa2_gold.py`)")
     return paths.GOLD_OUT_CUE
+
+
+def _make_blank_mcd() -> bytes:
+    """Create a freshly formatted 128 KB PS1 Memory Card image."""
+    mcd = bytearray(128 * 1024)
+    mcd[0:2] = b"MC"
+    mcd[0x7F] = 0x0E
+    for i in range(1, 16):
+        o = i * 0x80
+        mcd[o] = 0xA0
+        mcd[o + 8 : o + 10] = b"\xff\xff"
+        x = 0
+        for b in mcd[o : o + 0x7F]:
+            x ^= b
+        mcd[o + 0x7F] = x
+    for i in range(16, 36):
+        o = i * 0x80
+        mcd[o : o + 4] = b"\xff\xff\xff\xff"
+        mcd[o + 8 : o + 10] = b"\xff\xff"
+    return bytes(mcd)
+
+
+def _mc_block_sum(blk: bytes) -> int:
+    s = 0x01234567
+    for b in blk[:24]:
+        s = (((s << 5) | (s >> 27)) + b) & 0xFFFFFFFF
+    return s
+
+
+def _sjis_upper(s: str) -> bytes:
+    out = bytearray()
+    for ch in s:
+        if ch == " ":
+            out += b"\x81\x40"
+        else:
+            out += bytes([0x82, ord(ch) + 0x1F])
+    return bytes(out)
+
+
+def verify_memcard_persistence(
+    *,
+    cue: Path,
+    elf: Path,
+    boot_fn,
+    card_name: str,
+    card_title: str,
+    exp_n: int,
+    ex_idx: int,
+    opt_toggles: list[int],
+    p1_hp_va: int,
+    p2_hp_va: int,
+) -> None:
+    """End-to-end Beetle PSX 2 MB cold-reboot Memory Card persistence test."""
+    from pepa.core import config
+    from pepa.systems.ps1 import build_ex
+
+    syms = build_ex.nm_symbols(config.mips_prefix() + "nm", str(elf))
+    dbg_va, rt_va = syms["g_mc_dbg"], syms["g_rt"]
+
+    def rdbg(emu: Emu) -> tuple[int, ...]:
+        return struct.unpack("<hhhBBBB", emu.ram(dbg_va, 10))
+
+    # Boot 1: blank card -> auto-create -> EX Options toggle -> Arcade hit unlock -> async write
+    e = open_psx(core="mednafen_psx", ram8=False)
+    try:
+        e.load(str(cue), ports={0: DEVICE_JOYPAD, 1: DEVICE_JOYPAD})
+        e.mem_write(0, 0, _make_blank_mcd())
+        boot_fn(e)
+        for _ in range(120):
+            if rdbg(e)[4] == 1:
+                break
+            e.step(1)
+        d1 = rdbg(e)
+        assert d1[4] == 1 and d1[3] == 1 and d1[0] == 0 and d1[1] >= 68, f"MC create failed: {d1}"
+
+        # Open EX OPTIONS and toggle requested options
+        for _ in range(ex_idx):
+            e.tap("down", 4, 15)
+        e.tap("cross", 4, 25)
+        cur = 0
+        for row in opt_toggles:
+            while cur < row:
+                e.tap("down", 4, 12)
+                cur += 1
+            e.tap("cross", 4, 15)
+        for _ in range(180):
+            d2 = rdbg(e)
+            if d2[5] == 0 and d2[2] == 1:
+                break
+            e.step(1)
+        assert rdbg(e)[5] == 0 and rdbg(e)[2] == 1, f"EX Options write failed: {rdbg(e)}"
+        e.tap("triangle", 4, 20)
+
+        # Enter VERSUS MODE (row 1: idle P2 guarantees 100% deterministic FIRST BLOOD hit!)
+        for _ in range(ex_idx - 1):
+            e.tap("up", 4, 12)
+        e.tap("cross", 6, 480)
+        e.tap("cross", 6, 30, port=0)
+        e.tap("cross", 6, 30, port=1)
+        e.step(30)
+        e.tap("cross", 4, 10)
+        e.tap("start", 4, 10)
+        for s in range(1600):
+            e.step(1)
+            if s > 60 and e.s16(p1_hp_va) == 144 and e.s16(p2_hp_va) == 144:
+                break
+        e.step(380)
+        for _ in range(30):
+            e.step(8, "right")
+            e.step(4, "right+square")
+            e.step(4, "right+triangle")
+            if e.ram(rt_va + 4, 1)[0] & 1:
+                break
+        assert e.ram(rt_va + 4, 1)[0] & 1, "Failed to unlock FIRST BLOOD in Versus Mode"
+        for _ in range(240):
+            if rdbg(e)[5] == 0 and rdbg(e)[2] == 1:
+                break
+            e.step(1)
+        d3 = rdbg(e)
+        assert d3[5] == 0 and d3[2] == 1, f"Battle achievement write failed: {d3}"
+        mcd_saved = bytes(e.mem(0))
+    finally:
+        e.close()
+
+    # Validate raw PS1 Memory Card directory entry, SC header, Shift-JIS title, and ACHV block
+    assert mcd_saved[0x80] == 0x51
+    nm = mcd_saved[0x8A:0x9E].split(b"\x00", 1)[0].decode("ascii")
+    assert nm == card_name, f"Expected {card_name}, got {nm!r}"
+    slot = mcd_saved[0x2000:0x4000]
+    assert slot[0:4] == b"SC\x11\x01"
+    exp_sjis = _sjis_upper(card_title)
+    assert slot[4 : 4 + len(exp_sjis)] == exp_sjis
+    blk = slot[0x200:0x21C]
+    magic, n, ver = struct.unpack_from("<IHH", blk, 0)
+    bits = blk[8:13]
+    opts = list(blk[16:22])
+    ov = blk[22]
+    (ck,) = struct.unpack_from("<I", blk, 24)
+    assert magic == 0x56484341 and n == exp_n and ver == 1 and ov == 1
+    assert ck == _mc_block_sum(blk)
+    assert (bits[0] & 1) == 1
+    assert opts[3] == 0, "INFINITE SUPER must never be persisted to Memory Card"
+
+    # Boot 2: cold reboot fresh Beetle PSX with saved Memory Card -> verify reload
+    e2 = open_psx(core="mednafen_psx", ram8=False)
+    try:
+        e2.load(str(cue), ports={0: DEVICE_JOYPAD, 1: DEVICE_JOYPAD})
+        e2.mem_write(0, 0, mcd_saved)
+        boot_fn(e2)
+        for _ in range(120):
+            if rdbg(e2)[4] == 1:
+                break
+            e2.step(1)
+        assert rdbg(e2)[4] == 1 and rdbg(e2)[3] == 1
+        assert e2.ram(rt_va + 4, 5) == bits, "Achievements did not reload across cold reboot"
+        assert list(e2.ram(rt_va + 0x14, 6)) == opts, "EX Options did not reload across cold reboot"
+    finally:
+        e2.close()

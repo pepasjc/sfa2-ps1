@@ -85,8 +85,7 @@ typedef struct {
 #define LBA_CACHE_MIN         220818u
 #define LBA_CACHE_MAX         250318u
 
-const char port_game_title[] = "SFA2 GOLD RESTORED";
-const char port_card_file[]  = "bu00:BASLUS-00584ACH";
+char port_card_file[] = "bu00:BASLUS-00584ACH";
 #else
 #define ORIG_PUTDISPENV 0x8015863Cu
 #define ORIG_DRAWSYNC   0x80157E78u
@@ -137,8 +136,7 @@ const char port_card_file[]  = "bu00:BASLUS-00584ACH";
 #define LBA_CACHE_MIN         211550u
 #define LBA_CACHE_MAX         233385u
 
-const char port_game_title[] = "SFA2 RESTORED";
-const char port_card_file[]  = "bu00:BASLUS-00258ACH";
+char port_card_file[] = "bu00:BASLUS-00258ACH";
 #endif
 
 /* Shared verified game-state & fighter-struct offsets (identical in SFA2 & SFA2 Gold!) */
@@ -175,52 +173,7 @@ const char port_card_file[]  = "bu00:BASLUS-00258ACH";
 #define CHAR_ACH_BASE 14u
 #endif
 
-const ach_def_t port_achs[] = {
-    /* 0..13: Core SFA2 gameplay, mastery & boss challenges */
-    { "FIRST BLOOD",        "LAND A HIT IN BATTLE",     5  },
-    { "SUPER CHARGED",      "REACH LV3 SUPER METER",    5  },
-    { "ALPHA COUNTER!",     "PERFORM AN ALPHA COUNTER", 5  },
-    { "CUSTOM COMBO!",      "ACTIVATE A CUSTOM COMBO",  5  },
-    { "5-HIT COMBO",        "LAND A 5-HIT COMBO",       5  },
-    { "10-HIT MASTER",      "LAND A 10-HIT COMBO",      10 },
-    { "15-HIT CUSTOM",      "LAND A 15-HIT COMBO",      25 },
-    { "SHINKUU FINISH!",    "WIN WITH SUPER COMBO",     10 },
-    { "CUSTOM FINISH!",     "WIN WITH CUSTOM COMBO",    10 },
-    { "PERFECT VICTORY",    "WIN ROUND AT FULL HP",     10 },
-    { "CLUTCH COMEBACK",    "WIN ROUND UNDER 20 HP",    15 },
-    { "RIVAL VANQUISHED",   "WIN STAGE 7 IN ARCADE",    15 },
-    { "DEMON SLAYER",       "DEFEAT SHIN AKUMA",        25 },
-    { "ALPHA CHAMPION",     "NO-CONTINUE ARCADE CLEAR", 50 },
-#ifdef GOLD
-    /* 14..15: Gold Survival Mode streaks */
-    { "SURVIVOR V",         "WIN 5 IN SURVIVAL MODE",   10 },
-    { "SURVIVAL LEGEND",    "WIN 10 IN SURVIVAL MODE",  25 },
-#endif
-    /* Character Arcade Clears (18 base cast + Cammy & Evil Ryu in Gold) */
-    { "WANDERING WARRIOR",  "*RYU",                     10 },
-    { "FLAMING DRAGON",     "*KEN",                     10 },
-    { "STRONGEST WOMAN",    "*CHUN-LI",                 10 },
-    { "RISING SCHOOLGIRL",  "*SAKURA",                  10 },
-    { "RED CYCLONE",        "*ZANGIEF",                 10 },
-    { "ASSASSIN FIST",      "*GEN",                     10 },
-    { "YOGA MASTER",        "*DHALSIM",                 10 },
-    { "TIGER EMPEROR",      "*SAGAT",                   10 },
-    { "PSYCHO POWER",       "*M. BISON",                10 },
-    { "MASTER OF THE FIST", "*AKUMA",                   10 },
-    { "SAIKYO LEGEND",      "*DAN",                     10 },
-    { "SOUL POWER",         "*ROSE",                    10 },
-    { "UTOPIA COMMANDER",   "*ROLENTO",                 10 },
-    { "BUSHINRYU NINJA",    "*GUY",                     10 },
-    { "MAD GEAR SAMURAI",   "*SODOM",                   10 },
-    { "JAGUAR GOD",         "*ADON",                    10 },
-    { "SHADALOO BULL",      "*BIRDIE",                  10 },
-    { "SONIC SOLDIER",      "*CHARLIE",                 10 },
-#ifdef GOLD
-    { "KILLER BEE",         "*CAMMY",                   10 },
-    { "SATSUI NO HADO",     "*EVIL RYU",                10 },
-#endif
-};
-const uint8_t port_ach_count = (uint8_t)(sizeof(port_achs) / sizeof(port_achs[0]));
+#include "sfa2_ach_data.h"
 
 /* O(1) Char ID (0x00..0x1E) -> offset from CHAR_ACH_BASE */
 static const uint8_t k_char_to_ach[31] = {
@@ -284,6 +237,8 @@ typedef struct {
     uint8_t  menu_cool;
     uint8_t  af_init;
     uint8_t  cur_af;
+    uint8_t  ms_frames;
+    uint8_t  in_battle_ok;
 #ifdef GOLD
     uint8_t  cur_bal;
 #endif
@@ -298,6 +253,7 @@ static const char s_str_tri[]      = "\x92@@";
 static const char s_str_on[]       = "ON@@";
 static const char s_str_off[]      = "OFF@@";
 static const char s_str_pop_hdr[]  = "ACHIEVEMENT UNLOCKED@@";
+static const char s_str_pop_ns[]   = "UNLOCKED (NOT SAVED)@@";
 #ifdef GOLD
 static const char s_str_sub[]      = "SFA2 GOLD RESTORED@@";
 static const char s_str_gold[]     = "GOLD@@";
@@ -312,13 +268,55 @@ static const char s_str_ram8[]     = "8MB RAM@@";
 static sfa2_text_t s_txt_fps;
 static char        s_fps_buf[12];
 
-/* Native EX OPTIONS / ACHIEVEMENTS / Menu / Popup text pool (max 17 simultaneous entries) */
-#define NUI_MAX 17u
+/* Native EX OPTIONS / ACHIEVEMENTS / Menu / Popup text pool (max 18 simultaneous entries) */
+#define NUI_MAX 18u
 static sfa2_text_t s_nui[NUI_MAX];
 static uint8_t     s_nui_n;
 static char        s_ach_hdr[40];
-static char        s_ach_rows[8][30];
+static char        s_ach_rows[7][30];
 static char        s_ach_desc[42];
+static char        s_mc_buf[26];
+
+/* BIOS A0:28 bzero stub; open/read/write/close/firstfile/_card_write reuse retail EXE stubs */
+__asm__(
+    ".set push\n\t"
+    ".set noreorder\n\t"
+    ".globl ex_zero\n"
+    "ex_zero:\n\t"
+    "addiu $t2, $zero, 0xA0\n\t"
+    "jr    $t2\n\t"
+    "addiu $t1, $zero, 0x28\n\t"
+    ".set pop\n"
+);
+
+/* Direct 8-byte MIPS tail-jump trampolines to retail EXE BIOS MC stubs & PutDispEnv */
+#ifdef GOLD
+__asm__ (
+    ".section .text.mc_stubs,\"ax\",@progbits\n\t"
+    ".set push\n\t.set noreorder\n\t"
+    ".globl bios_open\nbios_open: j 0x80156DB4\n\tnop\n\t"
+    ".globl bios_read\nbios_read: j 0x80156DC4\n\tnop\n\t"
+    ".globl bios_write\nbios_write: j 0x80156DD4\n\tnop\n\t"
+    ".globl bios_close\nbios_close: j 0x80156DE4\n\tnop\n\t"
+    ".globl bios_firstfile\nbios_firstfile: j 0x80156E04\n\tnop\n\t"
+    ".globl bios_card_write\nbios_card_write: j 0x801575BC\n\tnop\n\t"
+    ".globl port_orig_putdispenv\nport_orig_putdispenv: j 0x80159228\n\tnop\n\t"
+    ".set pop\n"
+);
+#else
+__asm__ (
+    ".section .text.mc_stubs,\"ax\",@progbits\n\t"
+    ".set push\n\t.set noreorder\n\t"
+    ".globl bios_open\nbios_open: j 0x80157A48\n\tnop\n\t"
+    ".globl bios_read\nbios_read: j 0x80157A18\n\tnop\n\t"
+    ".globl bios_write\nbios_write: j 0x801577C8\n\tnop\n\t"
+    ".globl bios_close\nbios_close: j 0x801577B8\n\tnop\n\t"
+    ".globl bios_firstfile\nbios_firstfile: j 0x80157A58\n\tnop\n\t"
+    ".globl bios_card_write\nbios_card_write: j 0x8016DA9C\n\tnop\n\t"
+    ".globl port_orig_putdispenv\nport_orig_putdispenv: j 0x8015863C\n\tnop\n\t"
+    ".set pop\n"
+);
+#endif
 
 static void psx_flush_cache(void) {
     __asm__ volatile (
@@ -668,14 +666,10 @@ static char *ncat(char *d, const char *s) {
 static char *ncat_u32(char *d, uint32_t v) {
     char tmp[12];
     int n = 0;
-    if (v == 0u) {
-        *d++ = '0';
-        return d;
-    }
-    while (v > 0u) {
+    do {
         tmp[n++] = (char)('0' + (v % 10u));
         v /= 10u;
-    }
+    } while (v > 0u);
     while (n > 0) *d++ = tmp[--n];
     return d;
 }
@@ -700,7 +694,8 @@ void port_draw_popup(const char *title, uint8_t pts) {
 
     int16_t x2 = (int16_t)(184 - len * 4);
     if (x2 < 8) x2 = 8;
-    queue_txt(&s_nui[0], 0x68, 0x3A, 0x08, 0x00, 0x00, 0x10u, s_str_pop_hdr); /* Gold */
+    const char *hdr = (ex_mc_state() >= 2u) ? s_str_pop_ns : s_str_pop_hdr;
+    queue_txt(&s_nui[0], 0x68, 0x3A, 0x08, 0x00, 0x00, 0x10u, hdr);           /* Gold */
     queue_txt(&s_nui[1], x2,   0x46, 0x08, 0x00, 0x00, 0x1Au, s_ach_desc);    /* White */
 }
 
@@ -713,6 +708,17 @@ void port_draw_fps(uint8_t fps) {
 }
 
 /* ---------------- Native EX OPTIONS & ACHIEVEMENTS Rendering ---------------- */
+
+static void draw_mc_status_y(int16_t y) {
+    const char *mc = ex_mc_text();
+    if (!mc[0]) return;
+    char *p = ncat(s_mc_buf, mc);
+    int len = (int)(p - s_mc_buf);
+    nterm(p);
+    int16_t x = (int16_t)(184 - len * 4);
+    if (x < 8) x = 8;
+    nui_8(x, y, (ex_mc_state() == 1u) ? 0x18u : 0x10u, s_mc_buf);
+}
 
 static void draw_native_ex_options(const ex_ach_state_t *st) {
     static const char *const k_labels[] = {
@@ -732,22 +738,22 @@ static void draw_native_ex_options(const ex_ach_state_t *st) {
         st->opt_infsuper, st->opt_popups, st->opt_fps,
     };
     const uint8_t nrows = 7u;
-    const int16_t y0 = 0x3C, dy = 0x14;
+    const int16_t y0 = 0x36, dy = 0x12;
 #else
     const uint8_t vals[5] = {
         st->opt_arcframes, st->opt_hidden, st->opt_infsuper,
         st->opt_popups, st->opt_fps,
     };
     const uint8_t nrows = 6u;
-    const int16_t y0 = 0x42, dy = 0x16;
+    const int16_t y0 = 0x3A, dy = 0x14;
 #endif
     s_nui_n = 0u;
     /* Green 16x16 native Capcom title + blue subtitle (exact OPTION MODE style) */
     nui_add(0x68, 0x10, 0x10, 0x00, 0x02, 0x18, s_str_ex);
 #ifdef GOLD
-    nui_8(0x58, 0x26, 0x16, s_str_sub);
+    nui_8(0x58, 0x24, 0x16, s_str_sub);
 #else
-    nui_8(0x6C, 0x26, 0x16, s_str_sub);
+    nui_8(0x6C, 0x24, 0x16, s_str_sub);
 #endif
 
     for (uint8_t i = 0u; i < nrows; i++) {
@@ -765,13 +771,11 @@ static void draw_native_ex_options(const ex_ach_state_t *st) {
         }
     }
 
+    draw_mc_status_y(0xBA);
+
     /* Native Triangle button icon + white footer bar */
     nui_add(0x28, 0xC9, 0x08, 0x00, 0x02, 0x1D, s_str_tri);
     nui_8(0x38, 0xCE, 0x1A, s_str_ex_foot);
-}
-
-void port_draw_ex_menu(const ex_ach_state_t *st) {
-    draw_native_ex_options(st);
 }
 
 static __attribute__((noinline)) char *ncat_of(char *p, uint32_t a, uint32_t b) {
@@ -798,8 +802,9 @@ static void draw_native_achievements(const ex_ach_state_t *st) {
     nterm(p);
     nui_8(0x20, 0x24, 0x16, s_ach_hdr);
 
-    /* 8 visible achievement rows */
-    for (uint8_t row = 0u; row < 8u; row++) {
+    /* 7 visible achievement rows */
+    char tbuf[32];
+    for (uint8_t row = 0u; row < 7u; row++) {
         uint8_t idx = (uint8_t)(st->ach_scroll + row);
         if (idx >= port_ach_count) break;
         int unl = ex_ach_is_unlocked(idx);
@@ -812,32 +817,35 @@ static void draw_native_achievements(const ex_ach_state_t *st) {
         *b++ = unl ? 'X' : ' ';
         *b++ = ']';
         *b++ = ' ';
-        b = ncat(b, port_achs[idx].title);
-        while ((b - start) < 24) *b++ = ' ';
+        ex_ach_unpack(tbuf, idx, 0u);
+        b = ncat(b, tbuf);
+        while ((b - start) < 22) *b++ = ' ';
         *b++ = '+';
-        b = ncat_u32(b, port_achs[idx].pts);
+        b = ncat_u32(b, ex_ach_pts(idx));
         *b++ = 'P';
         nterm(b);
 
         uint8_t clut = sel ? 0x10u : (unl ? 0x18u : 0x1Au);
-        nui_8(0x18, (int16_t)(0x38 + (int16_t)row * 0x0F), clut, s_ach_rows[row]);
+        nui_8(0x18, (int16_t)(0x34 + (int16_t)row * 0x0F), clut, s_ach_rows[row]);
     }
 
     /* Selected achievement description + status line */
     if (st->ach_sel < port_ach_count) {
         int unl = ex_ach_is_unlocked(st->ach_sel);
-        const char *raw_desc = port_achs[st->ach_sel].desc;
+        ex_ach_unpack(tbuf, st->ach_sel, 1u);
         char *d = s_ach_desc;
-        if (raw_desc[0] == '*') {
+        if (tbuf[0] == '*') {
             d = ncat(d, "CLEAR ARCADE AS ");
-            d = ncat(d, raw_desc + 1);
+            d = ncat(d, tbuf + 1);
         } else {
-            d = ncat(d, raw_desc);
+            d = ncat(d, tbuf);
         }
         d = ncat(d, unl ? " - UNLOCKED" : " - LOCKED");
         nterm(d);
-        nui_8(0x18, 0xB8, unl ? 0x18u : 0x16u, s_ach_desc);
+        nui_8(0x18, 0xA4, unl ? 0x18u : 0x16u, s_ach_desc);
     }
+
+    draw_mc_status_y(0xB8);
 
     /* Native Triangle button icon + white footer bar */
     nui_add(0x20, 0xC9, 0x08, 0x00, 0x02, 0x1D, s_str_tri);
@@ -874,10 +882,9 @@ static void sfa2_menu_dispatch_hook(void *a0, uint8_t *a1) {
 }
 
 static __attribute__((noinline)) void draw_open_submenu(uint8_t open) {
-    ex_ach_state_t st;
-    ex_ach_get_state(&st);
-    if (open == 1u) draw_native_ex_options(&st);
-    else            draw_native_achievements(&st);
+    const ex_ach_state_t *st = ex_ach_get_state();
+    if (open == 1u) draw_native_ex_options(st);
+    else            draw_native_achievements(st);
 }
 
 static void sfa2_menu_hook(void *a0, uint8_t *a1) {
@@ -926,7 +933,7 @@ static void sfa2_menu_hook(void *a0, uint8_t *a1) {
     draw_all_menu_items(cur);
 }
 
-static void menu_ovl_check(void) {
+static __attribute__((noinline)) void menu_ovl_check(void) {
     if (U32(MENU_UP_WRAP_VA) == MENU_UP_STOCK &&
         U32(MENU_DN_WRAP_VA) == MENU_DN_STOCK &&
         U32(MENU_DRAW_CALL_VA) == MENU_DRAW_CALL_STOCK &&
@@ -943,7 +950,7 @@ static void menu_ovl_check(void) {
 
 /* ---------------- Arcade Frames Toggle (Both Games) ---------------- */
 
-static void apply_arcade_frames(uint8_t on) {
+static __attribute__((noinline)) void apply_arcade_frames(uint8_t on) {
     if (!s_rt.af_init) {
         s_rt.af_init = 1u;
         s_rt.cur_af  = 1u; /* EXE ships with full restored tables pre-applied */
@@ -979,7 +986,7 @@ __asm__(
     ".previous\n"
 );
 
-static void apply_balance(uint8_t sfa2_bal) {
+static __attribute__((noinline)) void apply_balance(uint8_t sfa2_bal) {
     if (sfa2_bal == s_rt.cur_bal) return;
     /* 1..4: Alpha Counter & Custom Combo threshold (1.5->1.0 bar) + cost (-72->-48) */
     U32(0x8012CF74u) = sfa2_bal ? 0x28420030u : 0x28420048u;
@@ -1049,7 +1056,7 @@ static void gold_sa_pal1_hook(void *a0) {
     ((void (*)(void *))0x80011D64u)(a0);
 }
 
-static void apply_hidden_gold(uint8_t hidden_on) {
+static __attribute__((noinline)) void apply_hidden_gold(uint8_t hidden_on) {
     /* 1. Native Gold Cammy unlock flag (enables Cammy on Bison + 2x START & Random in VS Mode) */
     U8(CAMMY_FLAG_ADDR) = hidden_on ? 1u : 0u;
 
@@ -1147,14 +1154,6 @@ static void apply_hidden_sfa2(uint8_t hidden_on) {
 
 /* ---------------- Port Interface ---------------- */
 
-void port_orig_putdispenv(psx_dispenv_t *env) {
-    ((void (*)(psx_dispenv_t *))ORIG_PUTDISPENV)(env);
-}
-
-void port_orig_drawsync(int mode) {
-    ((void (*)(int))ORIG_DRAWSYNC)(mode);
-}
-
 uint32_t port_vblank_count(void) {
     return ++s_rt.vblanks;
 }
@@ -1167,8 +1166,17 @@ void port_play_sfx(uint16_t sfx_id) {
     ((void (*)(int, int, int))SFX_FN)(0, 0, (int)sfx_id);
 }
 
-uint8_t port_uses_native_menu(void) {
+static uint8_t in_modesel(void) {
     return ((uint32_t)(s_rt.vblanks - s_rt.menu_hook_frame) <= 2u) ? 1u : 0u;
+}
+
+uint8_t port_card_mode(void) {
+    /* Never run MC I/O while a PAC CD stream is active */
+    if (U8(CD_CTX_VA + 0x0Au) == 1u) return 0u;
+    if (ex_ach_is_open() != 0u) return 2u;
+    if (in_modesel() && s_rt.ms_frames >= 25u) return 2u;
+    if (s_rt.in_battle_ok) return 1u;
+    return 0u;
 }
 
 void port_tick(uint8_t arcframes_on, uint8_t balance_mode,
@@ -1178,8 +1186,13 @@ void port_tick(uint8_t arcframes_on, uint8_t balance_mode,
         ".reloc 0, R_MIPS_NONE, sfa2_pac_issue_hook\n"
         ".reloc 0, R_MIPS_NONE, sfa2_cd_get_sector_hook\n"
     );
-    /* 1. Patch Main Menu (MODE SELECT) overlay once per load */
+    /* 1. Patch Main Menu (MODE SELECT) overlay once per load & track Mode Select idle frames */
     menu_ovl_check();
+    if (in_modesel()) {
+        if (s_rt.ms_frames < 255u) s_rt.ms_frames++;
+    } else {
+        s_rt.ms_frames = 0u;
+    }
 
     /* 2. Apply live ARCADE FRAMES & BALANCE toggles */
     apply_arcade_frames(arcframes_on);
@@ -1209,6 +1222,7 @@ void port_tick(uint8_t arcframes_on, uint8_t balance_mode,
     int in_battle = (hp1 >= -64 && hp1 <= 144 && hp2 >= -64 && hp2 <= 144 &&
                      (hp1 > 0 || hp2 > 0) &&
                      sup1 >= 0 && sup1 <= 144 && sup2 >= 0 && sup2 <= 144);
+    s_rt.in_battle_ok = (in_battle && gb[0x17u] != 0u) ? 1u : 0u;
 
     /* 5. Infinite Super (applied after reading sup1 so it cannot fake-trigger SUPER CHARGED) */
     if (inf_super_on && in_battle) {
